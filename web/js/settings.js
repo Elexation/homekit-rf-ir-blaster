@@ -119,20 +119,14 @@
 				canonicalDomain: v.domain,
 				ledEnabled: toggleState('ledEnabled')  // carry it so a restart save doesn't reset it
 			};
-			Data.saveSettings(settings, state.rev).then(function (res) {
+			Data.saveSettings(settings, state.rev, true).then(function (res) {
 				if (res.conflict) {
 					UI.toast('Settings changed in another tab. Reloading…');
 					setTimeout(function () { location.reload(); }, 1200);
 					return;
 				}
 				if (res.rejected) { UI.toastNotSaved(res); return; }
-				state.rev = res.rev;
-				state.config.settings = settings;
-				if (res.restart) {
-					UI.restarting({ mode: 'reconnect', message: 'Saving your settings and restarting. This page reconnects automatically.' });
-				} else {
-					UI.toast('Settings saved.');
-				}
+				UI.restarting({ mode: 'reconnect', message: 'Saving your settings and restarting. This page reconnects automatically.' });
 			});
 		});
 	}

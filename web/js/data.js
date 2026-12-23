@@ -45,9 +45,9 @@ window.BlasterData = (function () {
 	}
 
 	// Resolves {conflict,rev[,config]}, or {rejected,error} if nothing was stored.
-	function writeConfig(cfg, baseRev, retried) {
+	function writeConfig(cfg, baseRev, restart, retried) {
 		return csrf().then(function (tok) {
-			return fetch('/api/config?rev=' + encodeURIComponent(baseRev), {
+			return fetch('/api/config?rev=' + encodeURIComponent(baseRev) + (restart ? '&restart=1' : ''), {
 				method: 'POST',
 				credentials: 'same-origin',
 				headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': tok },
@@ -55,7 +55,7 @@ window.BlasterData = (function () {
 			});
 		}).then(function (r) {
 			if (r.status === 401) return toLogin();
-			if (r.status === 403 && !retried) { csrfToken = null; return writeConfig(cfg, baseRev, true); }
+			if (r.status === 403 && !retried) { csrfToken = null; return writeConfig(cfg, baseRev, restart, true); }
 			return r.json().then(function (res) {
 				if (res && res.conflict) return res;
 				if (res && res.config) { setCache(res.config); return res; }
@@ -65,10 +65,10 @@ window.BlasterData = (function () {
 		});
 	}
 
-	function writeMerged(baseRev, mutate) {
+	function writeMerged(baseRev, mutate, restart) {
 		var cfg = base();
 		var extra = mutate(cfg);
-		return writeConfig(cfg, baseRev).then(function (res) {
+		return writeConfig(cfg, baseRev, restart).then(function (res) {
 			if (extra && res && !res.conflict) {
 				Object.keys(extra).forEach(function (k) { res[k] = extra[k]; });
 			}
@@ -119,8 +119,9 @@ window.BlasterData = (function () {
 			return null;
 		},
 
-		saveSettings: function (settings, baseRev) {
-			return writeMerged(baseRev, function (cfg) { cfg.settings = settings; });
+		// restart reboots the device even if no setting changed.
+		saveSettings: function (settings, baseRev, restart) {
+			return writeMerged(baseRev, function (cfg) { cfg.settings = settings; }, restart);
 		},
 
 		saveDevice: function (id, patch, baseRev) {

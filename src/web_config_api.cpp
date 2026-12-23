@@ -120,6 +120,15 @@ uint32_t queryRev(httpd_req_t* req) {
 	return static_cast<uint32_t>(strtoul(val, nullptr, 10));
 }
 
+// True if ?restart=1 is set.
+bool queryRestart(httpd_req_t* req) {
+	char q[64];
+	char val[4];
+	return httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
+	       httpd_query_key_value(q, "restart", val, sizeof(val)) == ESP_OK &&
+	       strcmp(val, "1") == 0;
+}
+
 void enqueue(Pending action) {
 	if (!g_lock)
 		return;
@@ -193,7 +202,7 @@ esp_err_t handlePostConfig(httpd_req_t* req) {
 	if (!config::save(*g_store, incoming))
 		return sendJson(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"store\"}");
 
-	bool restart = config::requiresRestart(g_config.settings, incoming.settings);
+	bool restart = queryRestart(req) || config::requiresRestart(g_config.settings, incoming.settings);
 	g_config = std::move(incoming);
 	uint32_t newRev = ++g_rev;
 
