@@ -416,7 +416,7 @@ void applyFinish() {
 
 void run() {
 	g_mx = xSemaphoreCreateMutex();
-	initUI();  // paint the status LED here: begin() blocks in run(), so main's initUI() never runs
+	initUI();  // paint the status LED here: poll() blocks in run(), so updateUI() never runs
 
 	WiFi.persistent(false);     // don't let the SoftAP config touch the WiFi-lib NVS store
 	WiFi.setAutoReconnect(false);  // a failed verify must not retry in the background
@@ -449,7 +449,7 @@ void run() {
 	uint64_t startUs = esp_timer_get_time();
 	while (!g_reboot && (esp_timer_get_time() - startUs) < kPortalTimeoutMs * 1000ULL) {
 		g_dns.processNextRequest();
-		esp_task_wdt_reset();  // begin() no longer feeds the watchdog; we own the task
+		esp_task_wdt_reset();  // poll() can't feed the watchdog while run() blocks it
 		FinishState fst;
 		VerifyState vst;
 		xSemaphoreTake(g_mx, portMAX_DELAY);
