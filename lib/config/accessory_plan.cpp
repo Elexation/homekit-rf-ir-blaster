@@ -50,6 +50,20 @@ static bool commandsEqual(const std::vector<PlannedCommand>& a,
 	return true;
 }
 
+static bool hasCommandPrefix(const PlannedAccessory& acc, const char* prefix) {
+	for (const auto& cmd : acc.commands)
+		if (cmd.name.rfind(prefix, 0) == 0)
+			return true;
+	return false;
+}
+
+// Check if TV gained or lost its remote or speaker. Both are fixed at construction.
+static bool tvControlsChanged(const PlannedAccessory& a, const PlannedAccessory& b) {
+	return a.type == ServiceType::Television &&
+	       (hasCommandPrefix(a, "key_") != hasCommandPrefix(b, "key_") ||
+	        hasCommandPrefix(a, "volume_") != hasCommandPrefix(b, "volume_"));
+}
+
 PlanDiff diffPlans(const std::vector<PlannedAccessory>& oldPlan,
                    const std::vector<PlannedAccessory>& newPlan) {
 	PlanDiff diff;
@@ -68,7 +82,7 @@ PlanDiff diffPlans(const std::vector<PlannedAccessory>& oldPlan,
 			continue;
 		}
 		const PlannedAccessory& o = *it->second;
-		if (o.type != n.type) {
+		if (o.type != n.type || tvControlsChanged(o, n)) {
 			diff.toRemove.push_back(o.aid);
 			diff.toAdd.push_back(n);
 		} else if (o.name != n.name || !commandsEqual(o.commands, n.commands)) {

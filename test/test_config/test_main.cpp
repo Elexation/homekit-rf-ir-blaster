@@ -517,6 +517,37 @@ static void test_diff_type_change_is_remove_add() {
 	TEST_ASSERT_EQUAL_UINT32(0, static_cast<uint32_t>(d.toUpdate.size()));
 }
 
+static Config tvWith(std::vector<const char*> names) {
+	Config cfg;
+	cfg.nextDeviceId = 3;
+	cfg.devices.push_back(dev(2, "Television", "TV"));
+	for (const char* name : names) {
+		CommandSlot slot;
+		slot.name = name;
+		cfg.devices[0].commands.push_back(slot);
+	}
+	return cfg;
+}
+
+static void assertTvDiff(const Config& oldCfg, const Config& newCfg, bool rebuilt) {
+	PlanResult oldP = planAccessories(oldCfg);
+	PlanResult newP = planAccessories(newCfg);
+	PlanDiff d = diffPlans(oldP.accessories, newP.accessories);
+	TEST_ASSERT_EQUAL_UINT32(rebuilt ? 1 : 0, static_cast<uint32_t>(d.toRemove.size()));
+	TEST_ASSERT_EQUAL_UINT32(rebuilt ? 1 : 0, static_cast<uint32_t>(d.toAdd.size()));
+	TEST_ASSERT_EQUAL_UINT32(rebuilt ? 0 : 1, static_cast<uint32_t>(d.toUpdate.size()));
+}
+
+// First or last key_*/volume_* command rebuilds the TV; any other change updates it.
+static void test_diff_tv_controls_rebuild() {
+	assertTvDiff(tvWith({"on"}), tvWith({"on", "key_up"}), true);
+	assertTvDiff(tvWith({"on"}), tvWith({"on", "volume_up"}), true);
+	assertTvDiff(tvWith({"on", "key_up"}), tvWith({"on"}), true);
+	assertTvDiff(tvWith({"on", "key_up"}), tvWith({"on", "key_up", "volume_up"}), true);
+	assertTvDiff(tvWith({"on", "key_up"}), tvWith({"on", "key_up", "key_down"}), false);
+	assertTvDiff(tvWith({"on"}), tvWith({"on", "off"}), false);
+}
+
 // Deleting an id and adding another leaves surviving aids stable, and the new
 // device takes the next id rather than reusing the freed one.
 static void test_diff_id_stability_delete_add() {
@@ -704,6 +735,7 @@ int main(int, char**) {
 	RUN_TEST(test_plan_skips_unknown_service);
 	RUN_TEST(test_diff_add_remove_update);
 	RUN_TEST(test_diff_type_change_is_remove_add);
+	RUN_TEST(test_diff_tv_controls_rebuild);
 	RUN_TEST(test_diff_id_stability_delete_add);
 	RUN_TEST(test_diff_identical_plans_empty);
 	RUN_TEST(test_listen_port_reserved_rejected);

@@ -49,8 +49,8 @@ struct PlanResult {
 
 PlanResult planAccessories(const Config& cfg);
 
-// Keyed by aid. A same-aid type change is emitted as remove+add: a HomeKit
-// service class is fixed at construction and can't be morphed in place.
+// Keyed by aid. A same-aid type or TV control change is emitted as remove+add:
+// a HomeKit service is fixed at construction and can't be morphed in place.
 struct PlanDiff {
 	std::vector<PlannedAccessory> toAdd;
 	std::vector<uint16_t>         toRemove;
