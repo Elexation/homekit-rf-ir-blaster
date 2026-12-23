@@ -18,12 +18,11 @@ window.BlasterData = (function () {
 	// Cached so granular writes merge into the full doc. csrfToken cached per
 	// page load (session-bound); a 403 clears it and retries once.
 	var cachedConfig = null;
-	var cachedRev = 0;
 	var csrfToken = null;
 	var learnPolling = false;  // gate for the in-flight learn poll loop; cleared on capture/cancel
 
 	function clone(o) { return JSON.parse(JSON.stringify(o)); }
-	function setCache(cfg, rev) { cachedConfig = clone(cfg); cachedRev = rev; }
+	function setCache(cfg) { cachedConfig = clone(cfg); }
 	function base() { return clone(cachedConfig || DEFAULTS); }
 
 	// Session lapsed: bounce to login, return a never-resolving promise so the
@@ -45,8 +44,7 @@ window.BlasterData = (function () {
 			.then(function (t) { csrfToken = t; return t; });
 	}
 
-	// Whole-config write. Resolves {conflict,rev[,config]}. On a backstop reject
-	// (client already validated) keep the cached config rather than corrupt state.
+	// Resolves {conflict,rev[,config]}, or {rejected,error} if nothing was stored.
 	function writeConfig(cfg, baseRev, retried) {
 		return csrf().then(function (tok) {
 			return fetch('/api/config?rev=' + encodeURIComponent(baseRev), {
@@ -60,9 +58,9 @@ window.BlasterData = (function () {
 			if (r.status === 403 && !retried) { csrfToken = null; return writeConfig(cfg, baseRev, true); }
 			return r.json().then(function (res) {
 				if (res && res.conflict) return res;
-				if (res && res.config) { setCache(res.config, res.rev); return res; }
+				if (res && res.config) { setCache(res.config); return res; }
 				if (window.console) console.warn('config write rejected:', res && res.error);
-				return { conflict: false, rev: cachedRev, config: clone(cachedConfig) };
+				return { rejected: true, error: res && res.error };
 			});
 		});
 	}
@@ -106,7 +104,7 @@ window.BlasterData = (function () {
 
 		getConfig: function () {
 			return getJson('/api/config').then(function (r) {
-				setCache(r.config, r.rev);
+				setCache(r.config);
 				return { config: clone(r.config), rev: r.rev };
 			});
 		},

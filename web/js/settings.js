@@ -125,6 +125,7 @@
 					setTimeout(function () { location.reload(); }, 1200);
 					return;
 				}
+				if (res.rejected) { UI.toastNotSaved(res); return; }
 				state.rev = res.rev;
 				state.config.settings = settings;
 				if (res.restart) {
@@ -150,6 +151,11 @@
 			if (res.conflict) {
 				UI.toast('Settings changed in another tab. Reloading…');
 				setTimeout(function () { location.reload(); }, 1200);
+				return;
+			}
+			if (res.rejected) {
+				UI.toastNotSaved(res);
+				setToggle(document.querySelector('[data-toggle="ledEnabled"]'), !on);
 				return;
 			}
 			state.rev = res.rev;
@@ -280,6 +286,7 @@
 				setTimeout(function () { location.reload(); }, 1200);
 				return;
 			}
+			if (res.rejected) { UI.toastNotSaved(res); return; }
 			UI.toast('Configuration imported.');
 			setTimeout(function () { location.href = 'dashboard.html'; }, 900);
 		});

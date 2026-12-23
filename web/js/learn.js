@@ -335,6 +335,11 @@ window.BlasterLearn = (function () {
 					setTimeout(function () { location.reload(); }, 1200);
 					return;
 				}
+				if (res.rejected) {
+					UI.toastNotSaved(res);
+					modal.querySelector('[data-save]').disabled = false;
+					return;
+				}
 				close();
 				UI.toast('Saved');
 				if (opts.onSaved) opts.onSaved(res);

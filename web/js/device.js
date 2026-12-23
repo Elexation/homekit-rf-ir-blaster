@@ -24,6 +24,7 @@
 			setTimeout(function () { location.reload(); }, 1200);
 			return;
 		}
+		if (res.rejected) { UI.toastNotSaved(res); return; }
 		state.rev = res.rev;
 		state.config = res.config;
 		if (okMsg) UI.toast(okMsg);
@@ -172,7 +173,7 @@
 		}).then(function (ok) {
 			if (!ok) return;
 			Data.deleteDevice(state.id, state.rev).then(function (res) {
-				if (res.conflict) { afterWrite(res); return; }
+				if (res.conflict || res.rejected) { afterWrite(res); return; }
 				location.href = 'dashboard.html';
 			});
 		});
@@ -203,7 +204,7 @@
 				: cmds[k];
 		});
 		Data.saveDevice(state.id, { commands: out }, state.rev)
-			.then(function (res) { state.editing = null; afterWrite(res, 'Saved', render); });
+			.then(function (res) { afterWrite(res, 'Saved', function () { state.editing = null; render(); }); });
 	}
 
 	function deleteCommand(name) {

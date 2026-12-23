@@ -140,6 +140,12 @@ window.BlasterUI = (function () {
 		toastTimer = setTimeout(function () { el.classList.remove('is-visible'); }, 2400);
 	}
 
+	function toastNotSaved(res) {
+		toast(res.error === 'store'
+			? 'Not saved. The device could not store it and may be full.'
+			: 'Not saved. The device rejected the change.');
+	}
+
 	// Styled confirm; resolves true/false. Escapes all option strings itself.
 	function confirmDialog(opts) {
 		return new Promise(function (resolve) {
@@ -334,6 +340,7 @@ window.BlasterUI = (function () {
 		deviceProtos: deviceProtos,
 		setActiveNav: setActiveNav,
 		toast: toast,
+		toastNotSaved: toastNotSaved,
 		confirmDialog: confirmDialog,
 		restarting: restarting
 	};
