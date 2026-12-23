@@ -102,7 +102,7 @@ OTA uses a per-device password (auto-generated on first boot, shown read-only an
 espota.py -i <device-ip> -p 3232 -a <password> -f .pio/build/<env>/firmware.bin
 ```
 
-On Windows the device connects back to the host to pull the image, so allow the PlatformIO Python through the firewall, and pass `-I <host-lan-ip>` if the host has virtual network adapters. Images are validated before install, and one that crashes early in boot reverts to the previous slot. Always USB-test a build before pushing it over the air.
+On Windows the device connects back to the host to pull the image, so allow PlatformIO's base Python (`.platformio\python3\python.exe`, not the one in `penv`) through the firewall, and pass `-I <host-lan-ip>` if the host has virtual network adapters. Images are validated before install, and one that crashes early in boot reverts to the previous slot. Always USB-test a build before pushing it over the air.
 
 ## Recovery
 
