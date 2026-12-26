@@ -213,9 +213,12 @@ esp_err_t handleLogin(httpd_req_t* req) {
 	bool ok = g_store && g_store->getCredential(record) &&
 	          runtime::verifyPassword(g_crypto, password, record);
 	if (!ok) {
-		g_throttle.recordFailure(key, now);
-		if (peer != key)
-			g_throttle.recordFailure(peer, now, runtime::LoginThrottle::kMaxSharedFailures);
+		if (key != peer)
+			g_throttle.recordFailure(key, now);
+		// Behind a proxy, peer is shared even when no visitor address was usable.
+		g_throttle.recordFailure(peer, now, g_settings.trustedProxy
+		                                        ? runtime::LoginThrottle::kMaxSharedFailures
+		                                        : runtime::LoginThrottle::kMaxFailures);
 		return sendJson(req, "200 OK", "{\"ok\":false,\"error\":\"invalid\"}");
 	}
 	g_throttle.recordSuccess(key, now);
