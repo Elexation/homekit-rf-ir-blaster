@@ -5,7 +5,7 @@
 
 	var UI = window.BlasterUI;
 	var Data = window.BlasterData;
-	var NAME_MAX = 32;
+	var NAME_MAX = UI.NAME_MAX;
 	var REPEAT_MAX = 10;
 	var DELAY_MAX = 5000;
 
@@ -151,9 +151,9 @@
 		var nameEl = document.getElementById('dev-name');
 		var name = nameEl.value.trim();
 		var nameErr = document.querySelector('[data-name-err]');
-		if (!name) {
+		if (!name || UI.nameTooLong(name)) {
 			nameEl.classList.add('is-invalid');
-			nameErr.textContent = 'Name cannot be empty.';
+			nameErr.textContent = name ? 'Name is too long. Accents and emoji take extra room.' : 'Name cannot be empty.';
 			nameErr.hidden = false;
 			return;
 		}

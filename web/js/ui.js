@@ -3,6 +3,8 @@
 window.BlasterUI = (function () {
 	'use strict';
 
+	var NAME_MAX = 32;
+
 	// HomeKit service -> sprite symbol id.
 	var SERVICE_ICON = {
 		Television: 'i-tv',
@@ -105,6 +107,11 @@ window.BlasterUI = (function () {
 				repeatCount: c.repeatCount, repeatDelayMs: c.repeatDelayMs
 			};
 		});
+	}
+
+	// Count UTF-8 bytes, like the device's limit.
+	function nameTooLong(name) {
+		return new TextEncoder().encode(name).length > NAME_MAX;
 	}
 
 	function commandCount(device) { return Object.keys(device.commands).length; }
@@ -323,6 +330,8 @@ window.BlasterUI = (function () {
 	}
 
 	return {
+		NAME_MAX: NAME_MAX,
+		nameTooLong: nameTooLong,
 		serviceIcon: serviceIcon,
 		serviceLabel: serviceLabel,
 		commandsForService: commandsForService,

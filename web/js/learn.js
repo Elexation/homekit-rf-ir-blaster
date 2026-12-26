@@ -5,7 +5,7 @@ window.BlasterLearn = (function () {
 
 	var UI = window.BlasterUI;
 	var Data = window.BlasterData;
-	var NAME_MAX = 32;
+	var NAME_MAX = UI.NAME_MAX;
 	var MAX_DEVICES = 32;
 	var SERVICES = ['Switch', 'Outlet', 'LightBulb', 'Fan', 'Television', 'WindowCovering'];
 
@@ -304,6 +304,10 @@ window.BlasterLearn = (function () {
 				devName = devEl.value.trim();
 				if (!devName) {
 					showError(devEl, devErr, 'Device name cannot be empty.');
+					return;
+				}
+				if (UI.nameTooLong(devName)) {
+					showError(devEl, devErr, 'Name is too long. Accents and emoji take extra room.');
 					return;
 				}
 				if (opts.config.devices.length >= MAX_DEVICES) {

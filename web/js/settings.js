@@ -213,11 +213,13 @@
 			if (!SERVICES[d.service]) {
 				issues.push('Device "' + label + '" has an unknown type "' + UI.escapeHtml(d.service) + '".');
 			}
+			if (d.name && UI.nameTooLong(d.name)) issues.push('Device name "' + label + '" is too long.');
 			var cmds = d.commands || {};
 			Object.keys(cmds).forEach(function (name) {
 				var c = cmds[name], cl = UI.escapeHtml(name);
 				var learned = c && c.kind && c.kind !== 'none';
 				var pulses = (c && c.pulses) || [];
+				if (UI.nameTooLong(name)) issues.push('Command name "' + cl + '" on "' + label + '" is too long.');
 				if (learned && pulses.length === 0) issues.push('Command "' + cl + '" on "' + label + '" is marked learned but has no pulses.');
 				if (pulses.length % 2 !== 0) issues.push('Command "' + cl + '" on "' + label + '" has an odd pulse count.');
 				if (pulses.length > MAX_PULSES) issues.push('Command "' + cl + '" on "' + label + '" has too many pulses (limit ' + MAX_PULSES + ').');
