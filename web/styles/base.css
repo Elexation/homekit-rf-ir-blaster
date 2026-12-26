@@ -24,6 +24,7 @@ html.is-scrolling {
 
 body {
 	min-height: 100vh;
+	min-height: 100dvh;
 	background: var(--bg);
 	color: var(--ink);
 	font-family: var(--font);
@@ -39,7 +40,7 @@ button {
 }
 
 :focus-visible {
-	outline: 2px solid var(--accent);
+	outline: 2px solid var(--accent-ink);
 	outline-offset: 2px;
 }
 

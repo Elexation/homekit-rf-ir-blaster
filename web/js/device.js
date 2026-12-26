@@ -5,6 +5,7 @@
 
 	var UI = window.BlasterUI;
 	var Data = window.BlasterData;
+	var Form = window.BlasterForm;
 	var NAME_MAX = UI.NAME_MAX;
 	var REPEAT_MAX = 10;
 	var DELAY_MAX = 5000;
@@ -19,12 +20,7 @@
 	function device() { return Data.findDevice(state.config, state.id); }
 
 	function afterWrite(res, okMsg, onOk) {
-		if (res.conflict) {
-			UI.toast('This config changed in another tab. Reloading…');
-			setTimeout(function () { location.reload(); }, 1200);
-			return;
-		}
-		if (res.rejected) { UI.toastNotSaved(res); return; }
+		if (UI.writeFailed(res)) return;
 		state.rev = res.rev;
 		state.config = res.config;
 		if (okMsg) UI.toast(okMsg);
@@ -51,17 +47,17 @@
 	function deviceCard(d) {
 		return '<div class="card dev-card">' +
 			'<div class="dev-form">' +
-				'<div class="dev-form__row">' +
-					'<label class="dev-form__label" for="dev-name">Name</label>' +
+				'<div class="form-field">' +
+					'<label class="ctl__label" for="dev-name">Name</label>' +
 					'<input class="input" id="dev-name" type="text" maxlength="' + NAME_MAX + '" value="' + UI.escapeHtml(d.name) + '">' +
 					'<div class="field-error" data-name-err hidden></div>' +
 				'</div>' +
 				'<button class="btn btn--primary" data-save-device>' + UI.icon('i-check', 16) + 'Save changes</button>' +
 			'</div>' +
-			'<div class="dev-danger">' +
-				'<div class="dev-danger__grow">' +
-					'<div class="dev-form__label">Delete device</div>' +
-					'<div class="dev-danger__hint">Also removed from the Home app.</div>' +
+			'<div class="ctl">' +
+				'<div class="ctl__grow">' +
+					'<div class="ctl__label">Delete device</div>' +
+					'<div class="ctl__hint">Also removed from the Home app.</div>' +
 				'</div>' +
 				'<button class="btn btn--danger" data-delete-device>' + UI.icon('i-trash', 16) + 'Delete</button>' +
 			'</div>' +
@@ -76,9 +72,9 @@
 				'<div class="cmd__editor">' +
 					'<div data-dd-cmd></div>' +
 					'<div class="cmd__opts">' +
-						'<label class="dev-form__label" for="cmd-repeat">Sends</label>' +
+						'<label class="ctl__label" for="cmd-repeat">Times to send</label>' +
 						'<input class="input cmd__num" id="cmd-repeat" type="number" min="1" max="' + REPEAT_MAX + '" value="' + rc + '" data-repeat-input>' +
-						'<label class="dev-form__label" for="cmd-delay">Gap (ms)</label>' +
+						'<label class="ctl__label" for="cmd-delay">Pause between sends (ms)</label>' +
 						'<input class="input cmd__num" id="cmd-delay" type="number" min="0" max="' + DELAY_MAX + '" step="50" value="' + rd + '" data-delay-input>' +
 					'</div>' +
 					'<div class="field-error" data-cmd-err hidden></div>' +
@@ -101,8 +97,8 @@
 						'<span class="pill pill--warn pill--xs">Not learned</span></div>' +
 				'</div>' +
 				'<div class="cmd__actions">' +
-					'<button class="btn btn--soft btn--sm" data-learn-cmd="' + name + '">' + UI.icon('i-plus', 15) + 'Learn</button>' +
-					'<button class="icon-btn" data-delete-cmd="' + name + '" aria-label="Delete command">' + UI.icon('i-trash', 16) + '</button>' +
+					'<button class="btn btn--soft btn--sm" data-learn-cmd="' + name + '" aria-label="Learn ' + label + '">' + UI.icon('i-plus', 15) + 'Learn</button>' +
+					'<button class="icon-btn" data-delete-cmd="' + name + '" aria-label="Delete ' + label + '">' + UI.icon('i-trash', 16) + '</button>' +
 				'</div>' +
 			'</div>';
 		}
@@ -112,8 +108,8 @@
 				'<div class="cmd__detail">' + UI.escapeHtml(UI.codeDetail(c)) + '</div>' +
 			'</div>' +
 			'<div class="cmd__actions">' +
-				'<button class="btn btn--ghost btn--sm" data-edit="' + name + '">Edit</button>' +
-				'<button class="icon-btn" data-delete-cmd="' + name + '" aria-label="Delete command">' + UI.icon('i-trash', 16) + '</button>' +
+				'<button class="btn btn--ghost btn--sm" data-edit="' + name + '" aria-label="Edit ' + label + '">Edit</button>' +
+				'<button class="icon-btn" data-delete-cmd="' + name + '" aria-label="Delete ' + label + '">' + UI.icon('i-trash', 16) + '</button>' +
 			'</div>' +
 		'</div>';
 	}
@@ -122,45 +118,73 @@
 		var rows = UI.commandList(d);
 		var body = rows.length
 			? '<div class="list">' + rows.map(commandRow).join('') + '</div>'
-			: '<div class="cmds-empty">No commands learned yet. Use “Learn another” to capture one.</div>';
+			: '<div class="cmds-empty">No commands yet. Choose “Learn a command”, then press a button on the original remote.</div>';
 		return '<div class="card cmds-card">' +
 			'<div class="cmds-card__head">' +
-				'<h2 class="section-title">Learned commands</h2>' +
-				'<button class="btn btn--soft btn--sm" data-action="learn">' + UI.icon('i-plus', 15) + 'Learn another</button>' +
+				'<h2 class="section-title" data-cmds-title tabindex="-1">Learned commands</h2>' +
+				'<button class="btn btn--soft btn--sm" data-action="learn">' + UI.icon('i-plus', 15) + 'Learn a command</button>' +
 			'</div>' + body +
 		'</div>';
 	}
 
-	function render() {
+	// Unsaved input, so a re-render does not lose it.
+	function readDrafts() {
+		var d = device();
+		var nameEl = document.getElementById('dev-name');
+		var ddHost = document.querySelector('[data-dd-cmd]');
+		return {
+			name: d && nameEl && nameEl.value.trim() !== nameEl.defaultValue ? nameEl.value : null,
+			editor: ddHost && {
+				command: ddHost.getAttribute('data-editing'),
+				value: ddHost.getAttribute('data-value'),
+				repeat: document.querySelector('[data-repeat-input]').value,
+				delay: document.querySelector('[data-delay-input]').value
+			}
+		};
+	}
+
+	// focusSel: element to focus afterwards, since the old one is gone.
+	function render(focusSel) {
 		var page = document.querySelector('[data-page]');
 		var d = device();
+		var drafts = readDrafts();
 		if (!d) {
-			page.innerHTML = '<div class="card"><div class="not-found">' +
+			page.innerHTML = '<div class="card"><div class="empty">' +
 				'<div class="empty__badge">' + UI.icon('i-signal', 34) + '</div>' +
-				'<div class="empty__title">Device not found</div>' +
+				'<div><h1 class="empty__title">Device not found</h1>' +
+				'<div class="empty__text">It may have been deleted or replaced by a restored backup. Choose a device from the dashboard.</div></div>' +
 				'<a class="btn btn--primary" href="dashboard.html">Back to dashboard</a>' +
 			'</div></div>';
 			return;
 		}
 		page.innerHTML = header(d) +
 			'<div class="dev-grid">' + deviceCard(d) + commandsCard(d) + '</div>';
-		wire();
+		document.title = d.name;
+		if (drafts.name !== null && drafts.name.trim() !== d.name) document.getElementById('dev-name').value = drafts.name;
+		var sameEditor = drafts.editor && drafts.editor.command === state.editing ? drafts.editor : null;
+		if (sameEditor) {
+			document.querySelector('[data-repeat-input]').value = sameEditor.repeat;
+			document.querySelector('[data-delay-input]').value = sameEditor.delay;
+		}
+		wire(sameEditor && sameEditor.value);
+		var target = focusSel && page.querySelector(focusSel);
+		if (target) target.focus();
 	}
 
 	function saveDevice() {
 		var nameEl = document.getElementById('dev-name');
 		var name = nameEl.value.trim();
 		var nameErr = document.querySelector('[data-name-err]');
-		if (!name || UI.nameTooLong(name)) {
-			nameEl.classList.add('is-invalid');
-			nameErr.textContent = name ? 'Name is too long. Accents and emoji take extra room.' : 'Name cannot be empty.';
-			nameErr.hidden = false;
+		var msg = null;
+		if (!name) msg = 'Enter a device name.';
+		else if (UI.nameTooLong(name)) msg = 'Name is too long. Accents and emoji take extra room.';
+		Form.showError(nameEl, nameErr, msg);
+		if (msg) {
+			nameEl.focus();
 			return;
 		}
-		nameEl.classList.remove('is-invalid');
-		nameErr.hidden = true;
-		Data.saveDevice(state.id, { name: name }, state.rev)
-			.then(function (res) { afterWrite(res, 'Saved', render); });
+		UI.busy(document.querySelector('[data-save-device]'), Data.saveDevice(state.id, { name: name }, state.rev))
+			.then(function (res) { afterWrite(res, 'Saved.', function () { render('[data-save-device]'); }); });
 	}
 
 	function deleteDevice() {
@@ -179,6 +203,8 @@
 		});
 	}
 
+	function editButton(name) { return '[data-edit="' + CSS.escape(name) + '"]'; }
+
 	// Persist the command's name, send count, and gap in one write, preserving the learned code.
 	function saveCommand(oldName) {
 		var ddHost = document.querySelector('[data-dd-cmd]');
@@ -189,13 +215,14 @@
 		var repeat = parseInt(repeatEl.value, 10);
 		var delay = parseInt(delayEl.value, 10);
 		var cmds = device().commands;
-		function fail(msg) { err.textContent = msg; err.hidden = false; }
-		if (!newName) { fail('Command name cannot be empty.'); return; }
+		Form.showError(repeatEl, err, null);
+		Form.showError(delayEl, err, null);
+		function fail(el, msg) { Form.showError(el, err, msg); el.focus(); }
 		if (newName !== oldName && Object.prototype.hasOwnProperty.call(cmds, newName)) {
-			fail('A command named “' + newName + '” already exists.'); return;
+			fail(ddHost.querySelector('.dropdown__btn'), 'A command named “' + UI.commandLabel(newName) + '” already exists.'); return;
 		}
-		if (!(repeat >= 1 && repeat <= REPEAT_MAX)) { fail('Sends must be between 1 and ' + REPEAT_MAX + '.'); return; }
-		if (!(delay >= 0 && delay <= DELAY_MAX)) { fail('Gap must be between 0 and ' + DELAY_MAX + ' ms.'); return; }
+		if (!(repeat >= 1 && repeat <= REPEAT_MAX)) { fail(repeatEl, 'Times to send must be between 1 and ' + REPEAT_MAX + '.'); return; }
+		if (!(delay >= 0 && delay <= DELAY_MAX)) { fail(delayEl, 'The pause must be between 0 and ' + DELAY_MAX + ' ms.'); return; }
 		var out = {};
 		Object.keys(cmds).forEach(function (k) {
 			var key = k === oldName ? newName : k;
@@ -203,13 +230,16 @@
 				? Object.assign({}, cmds[k], { repeatCount: repeat, repeatDelayMs: delay })
 				: cmds[k];
 		});
-		Data.saveDevice(state.id, { commands: out }, state.rev)
-			.then(function (res) { afterWrite(res, 'Saved', function () { state.editing = null; render(); }); });
+		UI.busy(document.querySelector('[data-cmd-save]'), Data.saveDevice(state.id, { commands: out }, state.rev))
+			.then(function (res) { afterWrite(res, 'Saved.', function () { state.editing = null; render(editButton(newName)); }); });
 	}
 
 	function deleteCommand(name) {
 		UI.confirmDialog({
-			title: 'Delete the command “' + name + '”?',
+			title: 'Delete the command “' + UI.commandLabel(name) + '”?',
+			message: UI.isLearned(device().commands[name])
+				? 'The learned code is erased. To get it back you will need to learn it again from the original remote.'
+				: null,
 			confirmLabel: 'Delete',
 			danger: true
 		}).then(function (ok) {
@@ -218,11 +248,12 @@
 			var out = {};
 			Object.keys(cmds).forEach(function (k) { if (k !== name) out[k] = cmds[k]; });
 			Data.saveDevice(state.id, { commands: out }, state.rev)
-				.then(function (res) { afterWrite(res, 'Deleted', render); });
+				.then(function (res) { afterWrite(res, 'Deleted.', function () { render('[data-cmds-title]'); }); });
 		});
 	}
 
-	function wire() {
+	// draftCommand: unsaved pick in the open editor, if any.
+	function wire(draftCommand) {
 		var page = document.querySelector('[data-page]');
 		var saveBtn = page.querySelector('[data-save-device]');
 		if (saveBtn) saveBtn.addEventListener('click', saveDevice);
@@ -230,13 +261,17 @@
 		if (delBtn) delBtn.addEventListener('click', deleteDevice);
 
 		page.querySelectorAll('[data-edit]').forEach(function (b) {
-			b.addEventListener('click', function () { state.editing = b.getAttribute('data-edit'); render(); });
+			b.addEventListener('click', function () { state.editing = b.getAttribute('data-edit'); render('.dropdown__btn'); });
 		});
 		page.querySelectorAll('[data-cmd-save]').forEach(function (b) {
 			b.addEventListener('click', function () { saveCommand(b.getAttribute('data-cmd-save')); });
 		});
 		var cancel = page.querySelector('[data-rename-cancel]');
-		if (cancel) cancel.addEventListener('click', function () { state.editing = null; render(); });
+		if (cancel) cancel.addEventListener('click', function () {
+			var name = state.editing;
+			state.editing = null;
+			render(editButton(name));
+		});
 		var ddHost = page.querySelector('[data-dd-cmd]');
 		if (ddHost) {
 			var d = device();
@@ -247,9 +282,10 @@
 			if (!cmdOpts.some(function (o) { return o.value === editing; })) {
 				cmdOpts.unshift({ value: editing, label: UI.commandLabel(editing) });
 			}
-			UI.buildDropdown(ddHost, cmdOpts, editing, 'cmd-name-edit', function () {});
-			var ddBtn = ddHost.querySelector('.dropdown__btn');
-			if (ddBtn) { ddBtn.setAttribute('aria-label', 'Command name'); ddBtn.focus(); }
+			ddHost.setAttribute('data-editing', editing);
+			// Draft pick learned meanwhile? Fall back to the original.
+			var picked = draftCommand && !used[draftCommand] ? draftCommand : editing;
+			UI.buildDropdown(ddHost, cmdOpts, picked, 'cmd-name-edit', 'Command');
 		}
 
 		page.querySelectorAll('[data-delete-cmd]').forEach(function (b) {
@@ -265,7 +301,7 @@
 					onSaved: function (res) {
 						state.config = res.config;
 						state.rev = res.rev;
-						render();
+						render('[data-cmds-title]');
 					}
 				});
 			});
@@ -279,7 +315,7 @@
 				onSaved: function (res) {
 					state.config = res.config;
 					state.rev = res.rev;
-					render();
+					render('[data-cmds-title]');
 				}
 			});
 		});
@@ -290,5 +326,5 @@
 		state.config = r.config;
 		state.rev = r.rev;
 		render();
-	});
+	}).catch(function () { UI.loadFailed(document.querySelector('[data-page]'), true); });
 })();

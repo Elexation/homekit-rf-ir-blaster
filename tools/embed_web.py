@@ -25,6 +25,8 @@ try:
 except NameError:
 	ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
+SPRITE_PATH = WEB_DIR / "partials" / "sprite.html"  # inlined into every page
+SPRITE_MARK = "<!-- sprite -->\n"
 OUT_PATH = ROOT / "src" / "web_assets.h"
 
 # Bundled under web/ for source-level licensing, never served.
@@ -102,6 +104,7 @@ def collect():
 	items = []
 	consumed = set()
 	pages = []
+	sprite = SPRITE_PATH.read_text(encoding="utf-8")
 	stamps = {}  # url -> "?v=hash", for every asset another asset links to
 
 	for path in sorted(p for p in WEB_DIR.rglob("*") if p.is_file()):
@@ -114,6 +117,9 @@ def collect():
 
 	for html in sorted(WEB_DIR.glob("*.html")):
 		text = html.read_text(encoding="utf-8")
+		if SPRITE_MARK not in text:
+			raise SystemExit(f"{html.name}: missing the {SPRITE_MARK.strip()} line")
+		text = text.replace(SPRITE_MARK, sprite)
 		stem = html.stem
 		text, css_paths, css_bundle = make_bundle(
 			text, CSS_BLOCK, CSS_REF, f"styles/{stem}.bundle.css",

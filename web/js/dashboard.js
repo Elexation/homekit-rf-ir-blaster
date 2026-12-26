@@ -47,9 +47,9 @@
 		var count = UI.commandCount(d);
 		var foot = learned > 0
 			? UI.deviceProtos(d).map(function (p) {
-				return '<span class="proto-chip">' + UI.escapeHtml(p) + '</span>';
+				return '<span class="pill pill--quiet pill--xs">' + UI.escapeHtml(p) + '</span>';
 			}).join('')
-			: '<span class="pill pill--quiet">Not learned</span>';
+			: '<span class="pill pill--quiet pill--xs">Not learned</span>';
 		return '<a class="card device-card" href="device.html?id=' + encodeURIComponent(d.id) + '">' +
 			'<div class="device-card__row">' +
 				'<div class="badge' + (learned > 0 ? ' is-active' : '') + '">' +
@@ -67,11 +67,15 @@
 	}
 
 	function homeCard(status) {
+		var paired = status.pairing === 'Paired';
 		return '<div class="card home-card">' +
 			'<h2 class="section-title">Apple Home</h2>' +
-			'<div class="home-card__pair"><span class="pill pill--good"><span class="pill__dot"></span>' +
+			'<div class="home-card__pair">' +
+				(paired ? '<span class="pill pill--good"><span class="pill__dot"></span>' : '<span class="pill pill--quiet">') +
 				UI.escapeHtml(status.pairing) + '</span></div>' +
-			'<div class="home-card__instr">Open the Home app, tap <strong>Add Accessory</strong>, and enter this setup code.</div>' +
+			'<div class="home-card__instr">' + (paired
+				? 'This device is in your Apple Home. Keep this pairing code in case you need to pair it again.'
+				: 'Open the Home app, tap <strong>Add Accessory</strong>, and enter this pairing code.') + '</div>' +
 			'<div class="home-card__code">' + UI.escapeHtml(status.setupCode) + '</div>' +
 		'</div>';
 	}
@@ -81,7 +85,7 @@
 			'<span class="learn-cta__badge">' + UI.icon('i-plus', 19) + '</span>' +
 			'<span class="learn-cta__grow">' +
 				'<span class="learn-cta__title">Learn a code</span>' +
-				'<span class="learn-cta__sub">Point a remote at the device</span>' +
+				'<span class="learn-cta__sub">Point a remote at the blaster</span>' +
 			'</span>' +
 		'</button>';
 	}
@@ -93,7 +97,7 @@
 				'<div class="card"><div class="empty">' +
 					'<div class="empty__badge">' + UI.icon('i-signal', 34) + '</div>' +
 					'<div><div class="empty__title">No devices yet</div>' +
-					'<div class="empty__text">Point any remote at the device and press a button. ' +
+					'<div class="empty__text">Point any remote at the blaster and press a button. ' +
 						'The code is captured and turned into a device you control from the Home app.</div></div>' +
 					'<button class="btn btn--primary empty__cta" data-action="learn">' +
 						UI.icon('i-plus', 17) + 'Learn your first code</button>' +
@@ -119,6 +123,7 @@
 					state.rev = res.rev;
 					renderStats(state.config);
 					renderMain(state.config, state.status);
+					document.querySelector('[data-action="learn"]').focus();
 				}
 			});
 		});
@@ -126,20 +131,24 @@
 
 	function wireLogout() {
 		document.querySelector('[data-logout]').addEventListener('click', function () {
-			window.BlasterData.logout().then(function () { location.href = 'login.html'; });
+			UI.busy(this, window.BlasterData.logout()).then(function (res) {
+				if (res.ok) location.href = 'login.html';
+				else UI.toast('Could not sign out. Reload the page and try again.', true);
+			});
 		});
 	}
 
+	wireLogout();
 	Promise.all([window.BlasterData.getConfig(), window.BlasterData.getStatus()])
 		.then(function (r) {
 			state.config = r[0].config;
 			state.rev = r[0].rev;
 			state.status = r[1];
 			fillHeader(state.config, state.status);
-			UI.safeBanner(document.querySelector('[data-safe-banner]'), state.status);
+			UI.banners(document.querySelector('[data-safe-banner]'), state.status, state.rev);
 			renderStats(state.config);
 			renderMain(state.config, state.status);
 			wireLearn();
-			wireLogout();
-		});
+		})
+		.catch(function () { UI.loadFailed(document.querySelector('[data-main]')); });
 })();

@@ -4,21 +4,16 @@
 	'use strict';
 
 	var Data = window.BlasterData;
+	var Form = window.BlasterForm;
 
 	var form = document.querySelector('[data-login]');
 	var passEl = document.getElementById('auth-password');
 	var errEl = document.querySelector('[data-password-err]');
 	var submitBtn = form.querySelector('[data-submit]');
 
-	function showError(msg) {
-		if (msg) {
-			passEl.classList.add('is-invalid');
-			errEl.textContent = msg;
-			errEl.hidden = false;
-		} else {
-			passEl.classList.remove('is-invalid');
-			errEl.hidden = true;
-		}
+	function fail(msg) {
+		Form.showError(passEl, errEl, msg);
+		passEl.focus();
 	}
 
 	function lockedMsg(retryMs) {
@@ -26,25 +21,28 @@
 		return 'Too many attempts. Try again in ' + min + (min === 1 ? ' minute.' : ' minutes.');
 	}
 
-	Data.getCsrf().then(function (token) {
-		form.querySelector('[data-csrf]').value = token;
-	});
+	function failMsg(res) {
+		if (res.error === 'locked') return lockedMsg(res.retryMs);
+		if (res.error === 'invalid') return 'Wrong password.';
+		if (res.error === 'forbidden') return 'This page is out of date. Reload it and sign in again.';
+		return 'Could not reach the device. Check that it has power and Wi-Fi, then try again.';
+	}
 
 	form.addEventListener('submit', function (e) {
 		e.preventDefault();
 		if (!passEl.value) {
-			showError('Enter the password.');
+			fail('Enter the password.');
 			return;
 		}
-		showError(null);
+		Form.showError(passEl, errEl, null);
 		submitBtn.disabled = true;
-		Data.login(passEl.value, form.querySelector('[data-csrf]').value).then(function (res) {
+		Data.login(passEl.value).then(function (res) {
 			if (res.ok) {
 				location.href = 'dashboard.html';
 				return;
 			}
 			submitBtn.disabled = false;
-			showError(res.error === 'locked' ? lockedMsg(res.retryMs) : 'Wrong password.');
+			fail(failMsg(res));
 		});
 	});
 

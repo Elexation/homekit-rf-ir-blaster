@@ -28,7 +28,8 @@ window.BlasterUI = (function () {
 	function serviceLabel(service) { return SERVICE_LABEL[service] || 'Device'; }
 
 	// Command-name dispatch contract; MUST mirror firePower/keyCommand + the WindowCovering
-	// up/down/stop map in src/accessory_builder.cpp (any other name never transmits).
+	// up/down/stop map and the TV speaker's volume_up/volume_down in
+	// src/accessory_builder.cpp (any other name never transmits).
 	var POWER_CMDS = [
 		{ value: 'on', label: 'On' },
 		{ value: 'off', label: 'Off' },
@@ -51,10 +52,10 @@ window.BlasterUI = (function () {
 			{ value: 'key_right', label: 'Right' },
 			{ value: 'key_select', label: 'Select' },
 			{ value: 'key_back', label: 'Back' },
-			{ value: 'key_play_pause', label: 'Play / Pause' },
+			{ value: 'key_play_pause', label: 'Play / pause' },
 			{ value: 'key_info', label: 'Info' },
-			{ value: 'volume_up', label: 'Volume Up' },
-			{ value: 'volume_down', label: 'Volume Down' }
+			{ value: 'volume_up', label: 'Volume up' },
+			{ value: 'volume_down', label: 'Volume down' }
 		])
 	};
 	var COMMAND_LABEL = {};
@@ -138,92 +139,173 @@ window.BlasterUI = (function () {
 	}
 
 	var toastTimer = null;
-	function toast(msg) {
+	// Errors stay longer: they need reading.
+	function toast(msg, isError) {
 		var el = document.querySelector('[data-toast]');
 		if (!el) return;
 		el.textContent = msg;
 		el.classList.add('is-visible');
 		clearTimeout(toastTimer);
-		toastTimer = setTimeout(function () { el.classList.remove('is-visible'); }, 2400);
+		toastTimer = setTimeout(function () { el.classList.remove('is-visible'); }, isError ? 8000 : 2400);
 	}
 
+	var NOT_SAVED = {
+		size: 'Not saved. There are too many stored codes. Delete some and try again.',
+		store: 'Not saved. The device storage may be full. Delete unused commands or devices and try again.',
+		forbidden: 'Not saved. Reload the page and try again.',
+		busy: 'Still saving the last change. Try again in a moment.',
+		network: 'Could not reach the device, so the change may not be saved. Reload the page to check.',
+		unreadable: 'Not saved. The stored settings could not be read. Choose “Start fresh” at the top of the dashboard first.'
+	};
+
 	function toastNotSaved(res) {
-		toast(res.error === 'store'
-			? 'Not saved. The device could not store it and may be full.'
-			: 'Not saved. The device rejected the change.');
+		toast(NOT_SAVED[res.error] || 'Not saved. A value is not valid. Check your changes and try again.', true);
+	}
+
+	// Report a failed config write. True if it failed.
+	function writeFailed(res) {
+		if (res.conflict) {
+			toast('Configuration changed in another tab. Reloading…', true);
+			setTimeout(function () { location.reload(); }, 1200);
+			return true;
+		}
+		if (res.rejected) {
+			toastNotSaved(res);
+			return true;
+		}
+		return false;
+	}
+
+	// Disable a button until the promise settles.
+	function busy(btn, promise) {
+		btn.disabled = true;
+		return promise.then(function (res) {
+			btn.disabled = false;
+			// Disabling dropped focus? Give it back.
+			if (document.activeElement === document.body) btn.focus();
+			return res;
+		});
+	}
+
+	// Modal shell. opts: role, label, describedBy, className, onDismiss (omit to
+	// block Escape and backdrop clicks). Page behind is inert while open.
+	function openModal(opts) {
+		var prev = document.activeElement;
+		var scrim = document.createElement('div');
+		scrim.className = 'modal-scrim';
+		var modal = document.createElement('div');
+		modal.className = 'modal' + (opts.className ? ' ' + opts.className : '');
+		modal.setAttribute('role', opts.role);
+		modal.setAttribute('aria-modal', 'true');
+		modal.setAttribute('aria-label', opts.label);
+		if (opts.describedBy) modal.setAttribute('aria-describedby', opts.describedBy);
+		modal.tabIndex = -1;
+		scrim.appendChild(modal);
+
+		var behind = Array.prototype.filter.call(document.body.children, function (el) {
+			return !el.inert && !el.hasAttribute('data-toast');
+		});
+		behind.forEach(function (el) { el.inert = true; });
+		document.body.appendChild(scrim);
+
+		function onKey(e) {
+			if (e.key === 'Escape') opts.onDismiss();
+		}
+		if (opts.onDismiss) {
+			document.addEventListener('keydown', onKey);
+			scrim.addEventListener('click', function (e) {
+				if (e.target === scrim) opts.onDismiss();
+			});
+		}
+		return {
+			modal: modal,
+			// Call after filling the modal; focuses el, or the modal itself.
+			show: function (el) {
+				// force a style pass so the .is-open entrance transition runs
+				void scrim.offsetWidth;
+				scrim.classList.add('is-open');
+				(el || modal).focus();
+			},
+			close: function (done) {
+				document.removeEventListener('keydown', onKey);
+				scrim.classList.remove('is-open');
+				behind.forEach(function (el) { el.inert = false; });
+				if (prev && prev.isConnected) prev.focus();
+				// matches the 0.2s scrim fade-out before removal
+				setTimeout(function () {
+					scrim.remove();
+					if (done) done();
+				}, 250);
+			}
+		};
 	}
 
 	// Styled confirm; resolves true/false. Escapes all option strings itself.
 	function confirmDialog(opts) {
 		return new Promise(function (resolve) {
-			var prev = document.activeElement;
-			var scrim = document.createElement('div');
-			scrim.className = 'modal-scrim';
-			scrim.innerHTML = '<div class="modal" role="alertdialog" aria-modal="true" aria-label="' + escapeHtml(opts.title) + '">' +
-				'<div class="modal__head"><div class="modal__title">' + escapeHtml(opts.title) + '</div></div>' +
-				(opts.message ? '<p class="modal__text">' + escapeHtml(opts.message) + '</p>' : '') +
+			var closed = false;
+			function close(result) {
+				if (closed) return;
+				closed = true;
+				m.close(function () { resolve(result); });
+			}
+			var m = openModal({
+				role: 'alertdialog',
+				label: opts.title,
+				describedBy: opts.message ? 'modal-text' : null,
+				onDismiss: function () { close(false); }
+			});
+			m.modal.innerHTML = '<div class="modal__head"><div class="modal__title">' + escapeHtml(opts.title) + '</div></div>' +
+				(opts.message ? '<p class="modal__text" id="modal-text">' + escapeHtml(opts.message) + '</p>' : '') +
 				'<div class="modal__actions">' +
 					'<button class="btn btn--ghost" data-cancel>Cancel</button>' +
 					'<button class="btn ' + (opts.danger ? 'btn--danger' : 'btn--primary') + '" data-ok>' +
 						escapeHtml(opts.confirmLabel || 'Confirm') + '</button>' +
-				'</div></div>';
-			document.body.appendChild(scrim);
-			function close(result) {
-				document.removeEventListener('keydown', onKey);
-				scrim.classList.remove('is-open');
-				// matches the 0.2s scrim fade-out before removal
-				setTimeout(function () {
-					scrim.remove();
-					if (prev && prev.focus) prev.focus();
-					resolve(result);
-				}, 250);
-			}
-			function onKey(e) {
-				if (e.key === 'Escape') close(false);
-			}
-			scrim.addEventListener('click', function (e) {
-				if (e.target === scrim) close(false);
-			});
-			scrim.querySelector('[data-cancel]').addEventListener('click', function () { close(false); });
-			scrim.querySelector('[data-ok]').addEventListener('click', function () { close(true); });
-			document.addEventListener('keydown', onKey);
-			// force a style pass so the .is-open entrance transition runs
-			void scrim.offsetWidth;
-			scrim.classList.add('is-open');
-			scrim.querySelector('[data-cancel]').focus();
+				'</div>';
+			var cancel = m.modal.querySelector('[data-cancel]');
+			cancel.addEventListener('click', function () { close(false); });
+			m.modal.querySelector('[data-ok]').addEventListener('click', function () { close(true); });
+			m.show(cancel);
 		});
 	}
 
 	// "Restarting…" overlay. mode 'reconnect' polls until the device reboots, then goes to login;
-	// otherwise just shows the message.
+	// newUrl shows that link instead (this page cannot poll another address).
 	function restarting(opts) {
-		opts = opts || {};
-		var scrim = document.createElement('div');
-		scrim.className = 'modal-scrim';
-		scrim.innerHTML = '<div class="modal modal--restart" role="alertdialog" aria-modal="true" aria-label="Restarting">' +
-			'<div class="restart-spin" aria-hidden="true"></div>' +
-			'<div class="restart-title">' + escapeHtml(opts.title || 'Restarting…') + '</div>' +
-			(opts.message ? '<p class="modal__text">' + escapeHtml(opts.message) + '</p>' : '') +
-			'<div class="restart-extra" hidden></div>' +
-			'</div>';
-		document.body.appendChild(scrim);
-		void scrim.offsetWidth;
-		scrim.classList.add('is-open');
+		var m = openModal({
+			role: 'alertdialog',
+			label: 'Restarting',
+			describedBy: 'modal-text',
+			className: 'modal--restart'
+		});
+		m.modal.innerHTML = '<div class="restart-spin" aria-hidden="true"></div>' +
+			'<div class="modal__title">Restarting…</div>' +
+			'<p class="modal__text" id="modal-text">' + escapeHtml(opts.message) + '</p>' +
+			'<div class="restart-extra" role="status"></div>';
+		var extra = m.modal.querySelector('.restart-extra');
+		m.show();
+		if (opts.newUrl) {
+			extra.innerHTML = 'Wait about 15 seconds, then open <a href="' + escapeHtml(opts.newUrl) + '">' +
+				escapeHtml(opts.newUrl) + '</a>';
+			return;
+		}
 		if (opts.mode !== 'reconnect') return;
 
-		var extra = scrim.querySelector('.restart-extra');
-		var tries = 0, MAX = 50;  // ~60 s at 1.2 s cadence
+		var deadline = Date.now() + 60000;
 		function again() {
-			if (++tries >= MAX) {
-				extra.hidden = false;
-				extra.innerHTML = 'Taking longer than expected. <a href="login.html">Reload</a>';
+			if (Date.now() > deadline) {
+				extra.innerHTML = 'The device hasn’t come back at this address. Check that it has power and Wi-Fi, then ' +
+					'<a href="login.html">go to the sign-in page</a>.';
 				return;
 			}
 			setTimeout(loop, 1200);
 		}
 		// Session secret is per-boot, so after a reboot our cookie fails: 401 = back, 200 = not yet, error = down.
 		function loop() {
-			fetch('/api/status', { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } })
+			fetch('/api/status', {
+				credentials: 'same-origin', cache: 'no-store',
+				headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(4000)
+			})
 				.then(function (r) {
 					if (r.status === 401) { location.href = 'login.html'; return; }
 					again();
@@ -233,8 +315,21 @@ window.BlasterUI = (function () {
 		setTimeout(loop, 800);  // let the response flush and the reboot begin first
 	}
 
+	// Card shown when a page's data cannot load.
+	function loadFailed(container, backLink) {
+		container.innerHTML = '<div class="card"><div class="empty" role="alert">' +
+			'<div class="empty__badge">' + icon('i-signal', 34) + '</div>' +
+			'<div><div class="empty__title">Could not reach the device</div>' +
+			'<div class="empty__text">Check that it has power and Wi-Fi, then try again.</div></div>' +
+			'<button class="btn btn--primary" data-retry-load>' + icon('i-refresh', 16) + 'Try again</button>' +
+			(backLink ? '<a class="btn btn--ghost" href="dashboard.html">Back to dashboard</a>' : '') +
+		'</div></div>';
+		container.querySelector('[data-retry-load]').addEventListener('click', function () { location.reload(); });
+	}
+
 	// Themed dropdown; items = [{value,label,icon}], onChange(value) on select.
-	function buildDropdown(root, items, value, id, onChange) {
+	// label names it for screen readers.
+	function buildDropdown(root, items, value, id, label, onChange) {
 		function find(v) {
 			for (var i = 0; i < items.length; i++) {
 				if (items[i].value === v) return items[i];
@@ -251,16 +346,19 @@ window.BlasterUI = (function () {
 		root.setAttribute('data-value', current.value);
 		root.innerHTML = '<button type="button" class="input dropdown__btn" id="' + id + '" aria-haspopup="listbox" aria-expanded="false">' +
 				triggerHtml(current) + '</button>' +
-			'<div class="dropdown__list" role="listbox" hidden>' +
+			'<div class="dropdown__list" role="listbox" aria-label="' + escapeHtml(label) + '" hidden>' +
 				items.map(function (it) {
 					var active = it === current;
-					return '<button type="button" class="dropdown__item' + (active ? ' is-active' : '') + '" role="option"' +
+					return '<button type="button" class="dropdown__item' + (active ? ' is-active' : '') + '" role="option" tabindex="-1"' +
 						' aria-selected="' + active + '" data-value="' + escapeHtml(it.value) + '">' +
 						(it.icon ? icon(it.icon, 16) : '') + escapeHtml(it.label) + '</button>';
 				}).join('') +
 			'</div>';
 		var btn = root.querySelector('.dropdown__btn');
 		var list = root.querySelector('.dropdown__list');
+		// Name must include the value: a label alone would hide it.
+		function nameButton(it) { btn.setAttribute('aria-label', label + ': ' + it.label); }
+		nameButton(current);
 		function onDocClick(e) {
 			if (!root.contains(e.target)) setOpen(false);
 		}
@@ -271,6 +369,7 @@ window.BlasterUI = (function () {
 			if (open) {
 				document.addEventListener('click', onDocClick);
 				var act = list.querySelector('.is-active') || list.querySelector('.dropdown__item');
+				list.scrollIntoView({ block: 'nearest' });
 				if (act) act.focus();
 			} else {
 				document.removeEventListener('click', onDocClick);
@@ -284,6 +383,7 @@ window.BlasterUI = (function () {
 				o.setAttribute('aria-selected', o === item ? 'true' : 'false');
 			});
 			btn.innerHTML = triggerHtml(find(v));
+			nameButton(find(v));
 			setOpen(false);
 			btn.focus();
 			if (onChange) onChange(v);
@@ -307,6 +407,9 @@ window.BlasterUI = (function () {
 			} else if (e.key === 'ArrowUp') {
 				e.preventDefault();
 				if (i > 0) els[i - 1].focus();
+			} else if (e.key === 'Tab') {
+				setOpen(false);
+				btn.focus();  // Tab then moves on from the button
 			} else if (e.key === 'Escape') {
 				e.stopPropagation(); // close the list, not the modal
 				setOpen(false);
@@ -318,15 +421,38 @@ window.BlasterUI = (function () {
 		});
 	}
 
-	// Safe mode banner
-	function safeBanner(container, status) {
-		if (!container || !status || !status.safeMode) return;
-		container.innerHTML = '<div class="banner banner--warn" role="status">' +
-			icon('i-signal', 18) +
-			'<div class="banner__text"><strong>Safe mode:</strong> the device is running on recovery ' +
-			'network defaults (plain HTTP), so the config page stays reachable. Your saved settings are ' +
-			'unchanged. Adjust your web-access settings if needed, then Save &amp; Restart to return to normal.' +
-			'</div></div>';
+	// Safe mode and unreadable-settings banners.
+	function banners(container, status, rev) {
+		var html = '';
+		if (status.safeMode) {
+			html += '<div class="banner banner--warn" role="status">' + icon('i-signal', 18) +
+				'<div class="banner__text"><strong>Safe mode:</strong> the device is running on recovery ' +
+				'network defaults (plain HTTP), so the config page stays reachable. Your saved settings are ' +
+				'unchanged. Adjust your web-access settings if needed, then Save &amp; restart to return to normal.' +
+				'</div></div>';
+		}
+		if (status.configUnreadable) {
+			html += '<div class="banner banner--warn" role="status">' + icon('i-signal', 18) +
+				'<div class="banner__text"><strong>Your devices could not be loaded.</strong> The stored settings ' +
+				'are damaged or come from a newer firmware. They are still on the device, so installing the newer ' +
+				'firmware may bring them back. Nothing can be saved until you start fresh. ' +
+				'<button class="banner__btn" type="button" data-start-fresh>Start fresh</button></div></div>';
+		}
+		container.innerHTML = html;
+		var btn = container.querySelector('[data-start-fresh]');
+		if (btn) btn.addEventListener('click', function () {
+			confirmDialog({
+				title: 'Start fresh?',
+				message: 'The stored devices, codes, and settings are erased for good. HomeKit pairing, Wi-Fi, and your password are kept.',
+				confirmLabel: 'Start fresh',
+				danger: true
+			}).then(function (ok) {
+				if (!ok) return;
+				window.BlasterData.startFresh(rev).then(function (res) {
+					if (!writeFailed(res)) location.reload();
+				});
+			});
+		});
 	}
 
 	return {
@@ -339,7 +465,7 @@ window.BlasterUI = (function () {
 		buildDropdown: buildDropdown,
 		escapeHtml: escapeHtml,
 		icon: icon,
-		safeBanner: safeBanner,
+		banners: banners,
 		isLearned: isLearned,
 		protoLabel: protoLabel,
 		codeDetail: codeDetail,
@@ -349,7 +475,10 @@ window.BlasterUI = (function () {
 		deviceProtos: deviceProtos,
 		setActiveNav: setActiveNav,
 		toast: toast,
-		toastNotSaved: toastNotSaved,
+		writeFailed: writeFailed,
+		busy: busy,
+		openModal: openModal,
+		loadFailed: loadFailed,
 		confirmDialog: confirmDialog,
 		restarting: restarting
 	};

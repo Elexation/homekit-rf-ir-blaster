@@ -37,7 +37,7 @@
 /* Captured */
 .learn-read { padding: 18px 18px 14px; border-radius: var(--r-inner); background: var(--surface-alt); }
 .learn-bars { display: flex; align-items: flex-end; gap: 2px; height: 44px; }
-.learn-bars span { flex: 1; border-radius: 2px; background: var(--toggle-off); }
+.learn-bars span { flex: 1; border-radius: 2px; background: var(--edge); }
 .learn-bars .is-mark { background: var(--accent); }
 .learn-bar--1 { height: 22%; }
 .learn-bar--2 { height: 48%; }
@@ -68,7 +68,3 @@
 
 /* Fail */
 .learn--fail .modal__dot.is-active { background: var(--warn-ink); }
-
-/* Assign */
-.learn-field { display: flex; flex-direction: column; gap: 6px; }
-.learn-field[hidden] { display: none; }

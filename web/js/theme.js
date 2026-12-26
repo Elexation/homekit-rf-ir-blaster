@@ -19,6 +19,9 @@
 		document.querySelectorAll('[data-theme-label]').forEach(function (el) {
 			el.textContent = label;
 		});
+		document.querySelectorAll('[data-theme-toggle]').forEach(function (el) {
+			el.setAttribute('aria-label', 'Theme: ' + label);
+		});
 		document.querySelectorAll('[data-theme-icon]').forEach(function (el) {
 			el.setAttribute('href', iconRef);
 		});

@@ -4,11 +4,19 @@
 (function () {
 	'use strict';
 
+	var Form = window.BlasterForm;
+	var err = Form.showError;
+	var VERIFY_TIMEOUT_MS = 5000;  // a dropped network can hang a request
+
+	var FINISH_TIMEOUT_MS = 25000;  // the device answers within 20 s
+
 	var SUBS = {
 		wifi: 'Let’s get your device online.',
-		code: 'Pick the code you’ll use to pair in Home.',
+		code: 'Pick the code you’ll use to pair in the Home app.',
 		done: 'Save these, then reconnect.'
 	};
+	var BAD_SSID = 'This network name is too long. The limit is 32 characters, and accents or emoji count as more than one.';
+	var BAD_PASSWORD = 'The password must be 8 to 63 characters. Accents or emoji count as more than one.';
 	var TRIVIAL = {
 		'00000000': 1, '11111111': 1, '22222222': 1, '33333333': 1, '44444444': 1,
 		'55555555': 1, '66666666': 1, '77777777': 1, '88888888': 1, '99999999': 1,
@@ -43,19 +51,14 @@
 		if (subEl && SUBS[name]) subEl.textContent = SUBS[name];
 	}
 
-	function err(el, errEl, msg) {
-		if (msg) {
-			el.classList.add('is-invalid');
-			errEl.textContent = msg;
-			errEl.hidden = false;
-		} else {
-			el.classList.remove('is-invalid');
-			errEl.hidden = true;
-		}
+	function failField(el, errEl, msg) {
+		err(el, errEl, msg);
+		el.focus();
 	}
 
-	function post(url, fields) {
+	function post(url, fields, timeoutMs) {
 		var opts = { method: 'POST' };
+		if (timeoutMs) opts.signal = AbortSignal.timeout(timeoutMs);
 		if (fields) {
 			opts.headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
 			opts.body = Object.keys(fields).map(function (k) {
@@ -83,6 +86,8 @@
 		var svg = document.createElementNS(ns, 'svg');
 		svg.setAttribute('viewBox', '0 0 ' + dim + ' ' + dim);
 		svg.setAttribute('class', 'ob-qr__svg');
+		svg.setAttribute('role', 'img');
+		svg.setAttribute('aria-label', 'HomeKit pairing QR code');
 		var bg = document.createElementNS(ns, 'rect');
 		bg.setAttribute('x', '0');
 		bg.setAttribute('y', '0');
@@ -119,10 +124,15 @@
 		}).catch(function () { /* no suggestions; the field still accepts typing */ });
 	}
 
-	function suggestCode() {
+	// auto: fill only an empty field, never what the user typed.
+	function suggestCode(auto) {
 		fetch('/api/onboard/state').then(function (r) { return r.json(); }).then(function (d) {
-			if (d && d.code) codeEl.value = d.code;
-		}).catch(function () { /* leave the field for manual entry */ });
+			if (!d || !d.code || (auto && codeEl.value)) return;
+			codeEl.value = d.code;
+			err(codeEl, codeErr, null);
+		}).catch(function () {
+			if (!auto) err(codeEl, codeErr, 'Couldn’t get a new code. Type your own instead.');
+		});
 	}
 
 	function setTesting(on) {
@@ -134,25 +144,25 @@
 
 	// The connect test drops STA, so the AP/page blips; poll through fetch failures until a result.
 	function pollVerify(deadline) {
-		fetch('/api/onboard/verify-status').then(function (r) { return r.json(); }).then(function (d) {
+		fetch('/api/onboard/verify-status', { signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS) }).then(function (r) { return r.json(); }).then(function (d) {
 			if (d && d.state === 'ok') {
 				setTesting(false);
-				suggestCode();
+				suggestCode(true);
 				show('code', 1);
 				codeEl.focus();
 			} else if (d && d.state === 'fail') {
 				setTesting(false);
-				err(passEl, passErr, 'Couldn’t connect. Check the network and password.');
+				failField(passEl, passErr, 'Couldn’t connect. Check the name and password, and make sure the network is 2.4 GHz.');
 			} else if (Date.now() > deadline) {
 				setTesting(false);
-				err(passEl, passErr, 'Timed out. Move closer to the router and try again.');
+				failField(passEl, passErr, 'Timed out. Move closer to the router and try again.');
 			} else {
 				setTimeout(function () { pollVerify(deadline); }, 900);
 			}
 		}).catch(function () {
 			if (Date.now() > deadline) {
 				setTesting(false);
-				err(passEl, passErr, 'Lost the setup network. Rejoin it and try again.');
+				failField(passEl, passErr, 'Lost the setup network. Rejoin it and try again.');
 			} else {
 				setTimeout(function () { pollVerify(deadline); }, 1300);
 			}
@@ -170,15 +180,16 @@
 			err(passEl, passErr, '8 to 63 characters, or blank for an open network.');
 			ok = false;
 		} else err(passEl, passErr, null);
-		if (!ok) return;
+		if (!ok) { Form.focusInvalid(steps.wifi); return; }
 		state.ssid = ssid;
 		state.password = pass;
 		setTesting(true);
-		post('/api/onboard/verify', { ssid: ssid, password: pass }).then(function (res) {
+		post('/api/onboard/verify', { ssid: ssid, password: pass }, VERIFY_TIMEOUT_MS).then(function (res) {
 			if (res && res.ok) { pollVerify(Date.now() + 40000); return; }
 			setTesting(false);
-			if (res && res.error === 'password') err(passEl, passErr, 'Wi-Fi password looks invalid.');
-			else err(ssidEl, ssidErr, 'Wi-Fi name looks invalid.');
+			if (res && res.error === 'password') failField(passEl, passErr, BAD_PASSWORD);
+			else if (res && res.error === 'ssid') failField(ssidEl, ssidErr, BAD_SSID);
+			else failField(ssidEl, ssidErr, 'Couldn’t send that to the device. Try again.');
 		}).catch(function () {
 			pollVerify(Date.now() + 40000);  // the test may have already dropped us; poll anyway
 		});
@@ -187,11 +198,11 @@
 	codeEl.addEventListener('input', function () {
 		codeEl.value = codeEl.value.replace(/\D/g, '').slice(0, 8);
 	});
-	regenBtn.addEventListener('click', suggestCode);
+	regenBtn.addEventListener('click', function () { suggestCode(false); });
 
 	// Finish is idempotent; the AP can blip during SRP keygen, so retry through drops.
 	function attemptFinish(code, triesLeft) {
-		post('/api/onboard/finish', { ssid: state.ssid, password: state.password, code: code })
+		post('/api/onboard/finish', { ssid: state.ssid, password: state.password, code: code }, FINISH_TIMEOUT_MS)
 			.then(function (res) {
 				finishBtn.disabled = false;
 				if (res && res.ok) {
@@ -201,13 +212,14 @@
 					document.querySelector('[data-show-ip]').textContent =
 						res.ip ? 'https://' + res.ip : 'find it on your router';
 					show('done', 2);
+					document.querySelector('[data-done-title]').focus();
 					return;
 				}
 				var m = 'Setup failed. Try again.';
 				if (res && res.error === 'code') m = 'That code is too simple. Try another.';
-				else if (res && res.error === 'ssid') m = 'Wi-Fi name looks invalid.';
-				else if (res && res.error === 'password') m = 'Wi-Fi password looks invalid.';
-				err(codeEl, codeErr, m);
+				else if (res && res.error === 'ssid') m = BAD_SSID;
+				else if (res && res.error === 'password') m = BAD_PASSWORD;
+				failField(codeEl, codeErr, m);
 			})
 			.catch(function () {
 				if (triesLeft > 0) {
@@ -215,15 +227,15 @@
 					return;
 				}
 				finishBtn.disabled = false;
-				err(codeEl, codeErr, 'Couldn’t reach the device. Try again.');
+				failField(codeEl, codeErr, 'Couldn’t reach the device. Rejoin the “RF-IR Blaster” Wi-Fi network and try again.');
 			});
 	}
 
 	steps.code.addEventListener('submit', function (e) {
 		e.preventDefault();
 		var code = codeEl.value;
-		if (!/^\d{8}$/.test(code)) { err(codeEl, codeErr, 'Enter exactly 8 digits.'); return; }
-		if (TRIVIAL[code]) { err(codeEl, codeErr, 'That code is too simple. Try another.'); return; }
+		if (!/^\d{8}$/.test(code)) { failField(codeEl, codeErr, 'Enter exactly 8 digits.'); return; }
+		if (TRIVIAL[code]) { failField(codeEl, codeErr, 'That code is too simple. Try another.'); return; }
 		err(codeEl, codeErr, null);
 		finishBtn.disabled = true;
 		attemptFinish(code, 3);
@@ -232,7 +244,8 @@
 	rebootBtn.addEventListener('click', function () {
 		rebootBtn.disabled = true;
 		rebootingEl.hidden = false;
-		post('/api/onboard/reboot');  // device restarts; this response may not arrive
+		// The reply may be lost to the restart, so allow another try without an error.
+		post('/api/onboard/reboot').catch(function () { rebootBtn.disabled = false; });
 	});
 
 	show('wifi', 0);

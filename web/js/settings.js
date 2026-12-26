@@ -5,6 +5,7 @@
 
 	var UI = window.BlasterUI;
 	var Data = window.BlasterData;
+	var Form = window.BlasterForm;
 
 	var RESERVED_PORTS = { 1201: 'HomeKit', 3232: 'updates', 5353: 'mDNS' };
 	var MAX_DOMAIN_LEN = 253;
@@ -16,12 +17,13 @@
 	// Import bounds, mirroring the config layer so a bad file is refused before sending.
 	var MAX_BYTES = Data.MAX_CONFIG_BYTES;
 	var MAX_DEVICES = 32;
+	var MAX_ID = 60000;
 	var MAX_PULSES = 512;
 	var MAX_REPEAT = 10;
 	var MAX_DELAY = 5000;
 	var SERVICES = { Switch: 1, WindowCovering: 1, Outlet: 1, LightBulb: 1, Fan: 1, Television: 1 };
 
-	var state = { rev: 0, config: null, pending: null };
+	var state = { rev: 0, config: null, pending: null, safeMode: false };
 
 	function setToggle(btn, on) {
 		btn.classList.toggle('is-on', on);
@@ -53,80 +55,82 @@
 		});
 	}
 
-	function showError(el, errEl, msg) {
-		if (msg) {
-			el.classList.add('is-invalid');
-			errEl.textContent = msg;
-			errEl.hidden = false;
-		} else {
-			el.classList.remove('is-invalid');
-			errEl.hidden = true;
-		}
-	}
-
 	function validate() {
 		var portEl = document.getElementById('set-port');
 		var domainEl = document.getElementById('set-domain');
 		var portErr = document.querySelector('[data-port-err]');
 		var domainErr = document.querySelector('[data-domain-err]');
-		var ok = true;
+		var portMsg = null, domainMsg = null;
 
 		var port = parseInt(portEl.value, 10);
 		if (!(port >= 1 && port <= 65535)) {
-			showError(portEl, portErr, 'Port must be between 1 and 65535.');
-			ok = false;
+			portMsg = 'Port must be between 1 and 65535.';
 		} else if (RESERVED_PORTS[port]) {
-			showError(portEl, portErr, 'Port ' + port + ' is reserved for ' + RESERVED_PORTS[port] + '.');
-			ok = false;
-		} else {
-			showError(portEl, portErr, null);
+			portMsg = 'Port ' + port + ' is reserved for ' + RESERVED_PORTS[port] + '.';
+		} else if (port === 80 && toggleState('https')) {
+			portMsg = 'Port 80 is used to redirect to HTTPS. Choose another, such as 443.';
 		}
 
 		var domain = '';
 		if (toggleState('useDomain')) {
 			domain = domainEl.value.trim();
-			if (!domain) {
-				showError(domainEl, domainErr, 'Enter a domain, or turn this off.');
-				ok = false;
-			} else if (domain.length > MAX_DOMAIN_LEN) {
-				showError(domainEl, domainErr, 'Domain is too long (max ' + MAX_DOMAIN_LEN + ').');
-				ok = false;
-			} else if (!HOST_RE.test(domain)) {
-				showError(domainEl, domainErr, 'Enter a valid hostname, e.g. blaster.local.');
-				ok = false;
-			} else {
-				showError(domainEl, domainErr, null);
-			}
-		} else {
-			showError(domainEl, domainErr, null);
+			if (!domain) domainMsg = 'Enter a domain, or turn this off.';
+			else if (domain.length > MAX_DOMAIN_LEN) domainMsg = 'Domain is too long (max ' + MAX_DOMAIN_LEN + ').';
+			else if (!HOST_RE.test(domain)) domainMsg = 'Enter a valid hostname, e.g. blaster.local.';
 		}
 
-		return ok ? { port: port, domain: domain } : null;
+		Form.showError(domainEl, domainErr, domainMsg);
+		Form.showError(portEl, portErr, portMsg);
+		if (portMsg || domainMsg) {
+			Form.focusInvalid(document);
+			return null;
+		}
+		return { port: port, domain: domain };
+	}
+
+	// Address of the device itself for given settings.
+	function deviceOrigin(s, host) {
+		var port = s.listenPort === (s.https ? 443 : 80) ? '' : ':' + s.listenPort;
+		return (s.https ? 'https://' : 'http://') + host + port;
+	}
+
+	// New address after a restart, or null if this page stays reachable.
+	function newAddress(settings) {
+		var host = location.hostname;
+		// Reached through a proxy? Its address does not change.
+		if (!state.safeMode && deviceOrigin(state.config.settings, host) !== location.origin) return null;
+		// The device uses the domain only with HTTPS or a trusted proxy.
+		var domain = settings.https || settings.trustedProxy ? settings.canonicalDomain.toLowerCase() : '';
+		var next = deviceOrigin(settings, domain || host);
+		return next === location.origin ? null : next + '/';
 	}
 
 	function save() {
 		var v = validate();
 		if (!v) return;
+		var settings = {
+			https: toggleState('https'),
+			listenPort: v.port,
+			trustedProxy: toggleState('trustedProxy'),
+			canonicalDomain: v.domain,
+			ledEnabled: toggleState('ledEnabled')  // carry it so a restart save doesn't reset it
+		};
+		var url = newAddress(settings);
 		UI.confirmDialog({
 			title: 'Save and restart?',
+			message: 'The device restarts and you will need to sign in again.' +
+				(url ? ' Its new address will be ' + url : ''),
 			confirmLabel: 'Save & restart'
 		}).then(function (ok) {
 			if (!ok) return;
-			var settings = {
-				https: toggleState('https'),
-				listenPort: v.port,
-				trustedProxy: toggleState('trustedProxy'),
-				canonicalDomain: v.domain,
-				ledEnabled: toggleState('ledEnabled')  // carry it so a restart save doesn't reset it
-			};
-			Data.saveSettings(settings, state.rev, true).then(function (res) {
-				if (res.conflict) {
-					UI.toast('Settings changed in another tab. Reloading…');
-					setTimeout(function () { location.reload(); }, 1200);
-					return;
-				}
-				if (res.rejected) { UI.toastNotSaved(res); return; }
-				UI.restarting({ mode: 'reconnect', message: 'Saving your settings and restarting. This page reconnects automatically.' });
+			UI.busy(document.querySelector('[data-save]'), Data.saveSettings(settings, state.rev, true)).then(function (res) {
+				if (UI.writeFailed(res)) return;
+				UI.restarting({
+					mode: 'reconnect',
+					newUrl: url,
+					message: url ? 'The device is restarting at a new address.'
+						: 'The device is restarting. This page reconnects automatically.'
+				});
 			});
 		});
 	}
@@ -141,15 +145,10 @@
 			canonicalDomain: s.canonicalDomain,
 			ledEnabled: on
 		};
-		Data.saveSettings(settings, state.rev).then(function (res) {
-			if (res.conflict) {
-				UI.toast('Settings changed in another tab. Reloading…');
-				setTimeout(function () { location.reload(); }, 1200);
-				return;
-			}
-			if (res.rejected) {
-				UI.toastNotSaved(res);
-				setToggle(document.querySelector('[data-toggle="ledEnabled"]'), !on);
+		var btn = document.querySelector('[data-toggle="ledEnabled"]');
+		UI.busy(btn, Data.saveSettings(settings, state.rev)).then(function (res) {
+			if (UI.writeFailed(res)) {
+				setToggle(btn, !on);
 				return;
 			}
 			state.rev = res.rev;
@@ -171,7 +170,7 @@
 		a.click();
 		document.body.removeChild(a);
 		URL.revokeObjectURL(url);
-		UI.toast('Configuration exported.');
+		UI.toast('Backup downloaded.');
 	}
 
 	function validateImport(text, bytes) {
@@ -188,11 +187,9 @@
 		}
 
 		var devices = cfg.devices;
-		if (devices !== undefined && !Array.isArray(devices)) {
-			issues.push('"devices" must be a list.');
-			devices = [];
+		if (!Array.isArray(devices)) {
+			return { ok: false, issues: ['This file has no device list, so it is not a blaster backup.'] };
 		}
-		devices = devices || [];
 		if (devices.length > MAX_DEVICES) {
 			issues.push('Too many devices (' + devices.length + '; the limit is ' + MAX_DEVICES + ').');
 		}
@@ -210,7 +207,7 @@
 				seenIds[d.id] = 1;
 				if (d.id > maxId) maxId = d.id;
 			}
-			if (!SERVICES[d.service]) {
+			if (!Object.prototype.hasOwnProperty.call(SERVICES, d.service)) {
 				issues.push('Device "' + label + '" has an unknown type "' + UI.escapeHtml(d.service) + '".');
 			}
 			if (d.name && UI.nameTooLong(d.name)) issues.push('Device name "' + label + '" is too long.');
@@ -229,34 +226,21 @@
 				if (c && c.repeatCount !== undefined &&
 					(typeof c.repeatCount !== 'number' || !Number.isInteger(c.repeatCount) ||
 					c.repeatCount < 1 || c.repeatCount > MAX_REPEAT)) {
-					issues.push('Command "' + cl + '" on "' + label + '" has an invalid repeat count.');
+					issues.push('Command "' + cl + '" on "' + label + '" has an invalid number of times to send.');
 				}
 				if (c && c.repeatDelayMs !== undefined &&
 					(typeof c.repeatDelayMs !== 'number' || !Number.isInteger(c.repeatDelayMs) ||
 					c.repeatDelayMs < 0 || c.repeatDelayMs > MAX_DELAY)) {
-					issues.push('Command "' + cl + '" on "' + label + '" has an invalid repeat delay.');
+					issues.push('Command "' + cl + '" on "' + label + '" has an invalid pause between sends.');
 				}
 			});
 		});
 
-		if (typeof cfg.nextDeviceId === 'number' && cfg.nextDeviceId <= maxId) {
-			issues.push('"nextDeviceId" must be greater than every device id.');
-		}
-
-		var s = cfg.settings;
-		if (s && typeof s === 'object') {
-			if (s.listenPort !== undefined) {
-				var p = s.listenPort;
-				if (typeof p !== 'number' || p < 1 || p > 65535) issues.push('Listen port is out of range.');
-				else if (RESERVED_PORTS[p]) issues.push('Listen port ' + p + ' is reserved for ' + RESERVED_PORTS[p] + '.');
-			}
-			if (typeof s.canonicalDomain === 'string' && s.canonicalDomain) {
-				if (s.canonicalDomain.length > MAX_DOMAIN_LEN) issues.push('Domain is too long.');
-				else if (!HOST_RE.test(s.canonicalDomain)) issues.push('Domain is not a valid hostname.');
-			}
-		}
+		if (maxId >= MAX_ID) issues.push('Device id ' + maxId + ' is too high.');
 
 		if (issues.length) return { ok: false, issues: issues };
+		// Ignore the file's counter: a damaged one could block adding devices.
+		cfg.nextDeviceId = Math.max(state.config.nextDeviceId, maxId + 1);
 		return { ok: true, config: cfg };
 	}
 
@@ -264,26 +248,26 @@
 		var box = document.querySelector('[data-import-result]');
 		if (!res.ok) {
 			state.pending = null;
-			box.innerHTML = '<div class="bk-result__title is-bad">' + UI.icon('i-trash', 16) + 'Can’t import this file</div>' +
+			box.innerHTML = '<div class="bk-result__title is-bad">' + UI.icon('i-trash', 16) + 'Can’t restore this file</div>' +
 				'<ul class="bk-issues">' + res.issues.map(function (m) { return '<li>' + m + '</li>'; }).join('') + '</ul>';
 			return;
 		}
 		state.pending = res.config;
-		box.innerHTML = '<div class="bk-lead">Overwrites all current devices, codes, and settings.</div>' +
+		box.innerHTML = '<div class="sec__lead">Replaces all current devices and codes. HTTPS, port, proxy, and domain settings stay as they are.</div>' +
 			'<button class="btn btn--primary" data-do-import>' + UI.icon('i-upload', 16) + 'Restore &amp; replace</button>';
 		box.querySelector('[data-do-import]').addEventListener('click', doImport);
 	}
 
 	function doImport() {
 		if (!state.pending) return;
-		Data.replaceConfig(state.pending, state.rev).then(function (res) {
-			if (res.conflict) {
-				UI.toast('Config changed in another tab. Reloading…');
-				setTimeout(function () { location.reload(); }, 1200);
-				return;
-			}
-			if (res.rejected) { UI.toastNotSaved(res); return; }
-			UI.toast('Configuration imported.');
+		var file = state.pending.settings || {};
+		// Keep web access as is: a bad file could lock you out or redirect you.
+		var settings = Object.assign({}, state.config.settings);
+		if (typeof file.ledEnabled === 'boolean') settings.ledEnabled = file.ledEnabled;
+		var cfg = Object.assign({}, state.pending, { settings: settings });
+		UI.busy(document.querySelector('[data-do-import]'), Data.replaceConfig(cfg, state.rev)).then(function (res) {
+			if (UI.writeFailed(res)) return;
+			UI.toast('Backup restored.');
 			setTimeout(function () { location.href = 'dashboard.html'; }, 900);
 		});
 	}
@@ -291,11 +275,24 @@
 	function onFile(e) {
 		var file = e.target.files && e.target.files[0];
 		if (!file) return;
+		e.target.value = '';  // so picking the same file again works
 		document.querySelector('[data-file-label]').textContent = file.name;
+		state.pending = null;
+		document.querySelector('[data-import-result]').innerHTML = '';
 		var reader = new FileReader();
 		reader.onload = function () { renderResult(validateImport(String(reader.result), file.size)); };
 		reader.onerror = function () { renderResult({ ok: false, issues: ['Could not read the file.'] }); };
 		reader.readAsText(file);
+	}
+
+	function copyFailed() {
+		UI.toast('Could not copy. Select the password and copy it yourself.', true);
+	}
+
+	function actionFailed(res, msg) {
+		UI.toast(res.error === 'network'
+			? 'Lost contact with the device. It may be restarting, so reload the page in a moment.'
+			: msg, true);
 	}
 
 	function wire() {
@@ -320,15 +317,15 @@
 			if (navigator.clipboard && navigator.clipboard.writeText) {
 				navigator.clipboard.writeText(pw)
 					.then(function () { UI.toast('Password copied.'); })
-					.catch(function () { UI.toast('Copy failed.'); });
+					.catch(copyFailed);
 			} else {
-				UI.toast('Copy not supported here.');
+				copyFailed();
 			}
 		});
 		document.querySelector('[data-regen-ota]').addEventListener('click', function () {
 			UI.confirmDialog({
 				title: 'Regenerate OTA password?',
-				message: 'Issues a new upload password and restarts the device. You’ll need to sign in again and update the password in your upload tool.',
+				message: 'Issues a new OTA password and restarts the device. You’ll need to sign in again and update the OTA password in your upload tool.',
 				confirmLabel: 'Regenerate & restart'
 			}).then(function (ok) {
 				if (!ok) return;
@@ -336,7 +333,7 @@
 					if (res && res.ok) {
 						UI.restarting({ mode: 'reconnect', message: 'A new OTA password is being set and the device is restarting. Reconnecting…' });
 					} else {
-						UI.toast('Could not regenerate the password.');
+						actionFailed(res, 'Password not changed. Reload the page and try again.');
 					}
 				});
 			});
@@ -344,7 +341,7 @@
 		document.querySelector('[data-factory]').addEventListener('click', function () {
 			UI.confirmDialog({
 				title: 'Factory reset?',
-				message: 'Erases all devices, codes, and HomeKit pairing. This cannot be undone.',
+				message: 'Erases all devices, codes, settings, the sign-in password, HomeKit pairing, and Wi-Fi details. You will need to set the device up again from its own Wi-Fi network. This cannot be undone.',
 				confirmLabel: 'Erase everything',
 				danger: true
 			}).then(function (ok) {
@@ -353,7 +350,7 @@
 					if (res && res.ok) {
 						UI.restarting({ message: 'Factory reset complete. The device is restarting into setup mode. Reconnect to its “RF-IR Blaster” Wi-Fi network to set it up again.' });
 					} else {
-						UI.toast('Could not factory reset.');
+						actionFailed(res, 'Factory reset did not start. Reload the page and try again.');
 					}
 				});
 			});
@@ -364,7 +361,9 @@
 		state.rev = r[0].rev;
 		state.config = r[0].config;
 		populate(r[0].config, r[1]);
-		UI.safeBanner(document.querySelector('[data-safe-banner]'), r[1]);
+		state.safeMode = r[1].safeMode;
+		UI.banners(document.querySelector('[data-safe-banner]'), r[1], state.rev);
 		wire();
-	});
+		document.querySelector('[data-settings]').inert = false;
+	}).catch(function () { UI.loadFailed(document.querySelector('[data-safe-banner]')); });
 })();

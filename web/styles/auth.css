@@ -2,8 +2,10 @@
 
 .auth {
 	display: grid;
+	grid-template-columns: minmax(0, 1fr);  /* shrink to phone width */
 	place-items: center;
 	min-height: 100vh;
+	min-height: 100dvh;
 	padding: 24px;
 }
 .auth__theme { position: fixed; top: 22px; right: 26px; }
@@ -29,10 +31,8 @@
 
 .auth-form { display: flex; flex-direction: column; gap: 14px; }
 .auth-form .btn { margin-top: 4px; }
-.auth-field { display: flex; flex-direction: column; gap: 6px; }
-.auth-field__hint { font-size: 12.5px; color: var(--sub); }
 
 @media (max-width: 860px) {
-	.auth { padding: 16px; }
-	.auth__theme { top: 14px; right: 14px; }
+	.auth { position: relative; padding: 62px 16px 16px; }
+	.auth__theme { position: absolute; top: 14px; right: 14px; }
 }

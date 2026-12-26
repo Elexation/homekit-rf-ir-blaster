@@ -5,6 +5,7 @@ window.BlasterLearn = (function () {
 
 	var UI = window.BlasterUI;
 	var Data = window.BlasterData;
+	var Form = window.BlasterForm;
 	var NAME_MAX = UI.NAME_MAX;
 	var MAX_DEVICES = 32;
 	var SERVICES = ['Switch', 'Outlet', 'LightBulb', 'Fan', 'Television', 'WindowCovering'];
@@ -14,9 +15,14 @@ window.BlasterLearn = (function () {
 	var seq = 0;
 
 	var FAIL = {
+		offline: {
+			title: 'Could not reach the device',
+			note: 'Check that it has power and Wi-Fi, then try again.',
+			retry: true
+		},
 		noisy: {
 			title: 'Couldn’t read that signal',
-			note: 'Move the remote closer to the device, hold the button for a full second, and try again.',
+			note: 'Move the remote closer to the blaster, then press the same button several times with a short pause between presses.',
 			retry: true
 		},
 		timeout: {
@@ -54,27 +60,15 @@ window.BlasterLearn = (function () {
 			? 'Carrier <strong>' + (code.carrierHz / 1000) + ' kHz</strong>'
 			: 'Frequency <strong>' + (parseInt(code.freqMHz, 10) || 0) + ' MHz</strong>';
 		return '<div class="learn-read__meta">' +
-			'<span>Band <strong>' + (code.kind === 'ir' ? 'Infrared' : 'RF') + '</strong></span>' +
+			'<span>Band <strong>' + (code.kind === 'ir' ? 'IR' : 'RF') + '</strong></span>' +
 			'<span>' + detail + '</span>' +
 			'<span>Pulses <strong>' + code.pulses.length + '</strong></span>' +
 		'</div>';
 	}
 
-	function showError(el, errEl, msg) {
-		if (msg) {
-			el.classList.add('is-invalid');
-			errEl.textContent = msg;
-			errEl.hidden = false;
-		} else {
-			el.classList.remove('is-invalid');
-			errEl.hidden = true;
-		}
-	}
-
 	function open(opts) {
 		if (active) return;
 		active = true;
-		var prev = document.activeElement;
 		var state = {
 			step: 'listen',
 			code: null,
@@ -83,27 +77,17 @@ window.BlasterLearn = (function () {
 			service: 'Switch',
 			command: null
 		};
-		var scrim = document.createElement('div');
-		scrim.className = 'modal-scrim';
-		scrim.innerHTML = '<div class="modal" role="dialog" aria-modal="true"></div>';
-		var modal = scrim.querySelector('.modal');
-		document.body.appendChild(scrim);
+		var closed = false;
+		var m = UI.openModal({ role: 'dialog', label: 'Listening for a signal', onDismiss: close });
+		var modal = m.modal;
 
 		function close() {
-			active = false;
-			document.removeEventListener('keydown', onKey);
+			if (closed) return;
+			closed = true;
 			if (state.step === 'listen') Data.cancelLearn();
 			seq += 1; // orphans any in-flight capture resolution
-			scrim.classList.remove('is-open');
-			// matches the 0.2s scrim fade-out before removal
-			setTimeout(function () {
-				scrim.remove();
-				if (prev && prev.focus) prev.focus();
-			}, 250);
-		}
-
-		function onKey(e) {
-			if (e.key === 'Escape') close();
+			active = false;
+			m.close();
 		}
 
 		function arm() {
@@ -140,7 +124,7 @@ window.BlasterLearn = (function () {
 			modal.innerHTML = head('Listening for a signal', 1) +
 				'<div class="learn-pulse"><div class="learn-pulse__ring"><div class="learn-pulse__core">' +
 					UI.icon('i-signal', 30) + '</div></div></div>' +
-				'<p class="learn-instr">Point the original remote at the device and press the button you want to capture a few times.</p>' +
+				'<p class="learn-instr">Point the original remote at the blaster and press the button you want to capture a few times, with a short pause between presses.</p>' +
 				'<div class="modal__actions"><button class="btn btn--ghost" data-cancel data-autofocus>Cancel</button></div>';
 			modal.setAttribute('aria-label', 'Listening for a signal');
 			modal.querySelector('[data-cancel]').addEventListener('click', close);
@@ -182,26 +166,26 @@ window.BlasterLearn = (function () {
 			// Per-slot learn: the command is fixed too, so lock it and skip the picker.
 			var lockedCmd = opts.command || null;
 			var cmdField = lockedCmd
-				? '<div class="learn-field">' +
+				? '<div class="form-field">' +
 						'<div class="ctl__label">Command</div>' +
 						'<div class="field">' + UI.escapeHtml(UI.commandLabel(lockedCmd)) + '</div>' +
 					'</div>'
-				: '<div class="learn-field" data-cmd-field>' +
+				: '<div class="form-field" data-cmd-field>' +
 						'<label class="ctl__label" for="learn-cmd">Command</label>' +
 						'<div data-dd-command></div>' +
 					'</div>' +
-					'<div class="learn-field" data-cmd-full hidden>' +
+					'<div class="form-field" data-cmd-full hidden>' +
 						'<div class="learn-note learn-note--warn">' + UI.icon('i-signal', 16) +
-							'<span>Every command for this device is already learned. Delete one to free a slot.</span></div>' +
+							'<span>This device already has every command its type supports. To replace a code, delete that command first. If one is marked “Not learned”, use its Learn button on the device page.</span></div>' +
 					'</div>';
 			var deviceField = '';
 			if (locked) {
-				deviceField = '<div class="learn-field">' +
+				deviceField = '<div class="form-field">' +
 					'<div class="ctl__label">Device</div>' +
 					'<div class="field">' + UI.icon(UI.serviceIcon(locked.service), 16) + UI.escapeHtml(locked.name) + '</div>' +
 				'</div>';
 			} else if (opts.config.devices.length > 0) {
-				deviceField = '<div class="learn-field">' +
+				deviceField = '<div class="form-field">' +
 					'<label class="ctl__label" for="learn-device">Device</label>' +
 					'<div data-dd-device></div>' +
 				'</div>';
@@ -209,12 +193,12 @@ window.BlasterLearn = (function () {
 			modal.innerHTML = head('Name &amp; assign', 3) +
 				cmdField +
 				deviceField +
-				'<div class="learn-field" data-new-name hidden>' +
+				'<div class="form-field" data-new-name hidden>' +
 					'<label class="ctl__label" for="learn-dev-name">Device name</label>' +
 					'<input class="input" id="learn-dev-name" type="text" maxlength="' + NAME_MAX + '" placeholder="Living room TV">' +
 					'<div class="field-error" data-dev-err hidden></div>' +
 				'</div>' +
-				'<div class="learn-field" data-new-service hidden>' +
+				'<div class="form-field" data-new-service hidden>' +
 					'<label class="ctl__label" for="learn-service">Type</label>' +
 					'<div data-dd-service></div>' +
 				'</div>' +
@@ -259,7 +243,7 @@ window.BlasterLearn = (function () {
 					state.command = avail[0].value;
 				}
 				var host = modal.querySelector('[data-dd-command]');
-				UI.buildDropdown(host, avail, state.command, 'learn-cmd', function (v) { state.command = v; });
+				UI.buildDropdown(host, avail, state.command, 'learn-cmd', 'Command', function (v) { state.command = v; });
 				var btn = host.querySelector('.dropdown__btn');
 				if (btn) btn.setAttribute('data-autofocus', '');
 			}
@@ -269,7 +253,7 @@ window.BlasterLearn = (function () {
 					return { value: String(parseInt(d.id, 10) || 0), label: d.name, icon: UI.serviceIcon(d.service) };
 				});
 				items.push({ value: 'new', label: 'New device…', icon: 'i-plus' });
-				UI.buildDropdown(devHost, items, state.target, 'learn-device', function (v) {
+				UI.buildDropdown(devHost, items, state.target, 'learn-device', 'Device', function (v) {
 					state.target = v;
 					refreshNew();
 					refreshCommandOptions();
@@ -277,7 +261,7 @@ window.BlasterLearn = (function () {
 			}
 			UI.buildDropdown(modal.querySelector('[data-dd-service]'), SERVICES.map(function (s) {
 				return { value: s, label: UI.serviceLabel(s), icon: UI.serviceIcon(s) };
-			}), state.service, 'learn-service', function (v) {
+			}), state.service, 'learn-service', 'Type', function (v) {
 				state.service = v;
 				refreshCommandOptions();
 			});
@@ -302,22 +286,17 @@ window.BlasterLearn = (function () {
 				var devEl = modal.querySelector('#learn-dev-name');
 				var devErr = modal.querySelector('[data-dev-err]');
 				devName = devEl.value.trim();
-				if (!devName) {
-					showError(devEl, devErr, 'Device name cannot be empty.');
+				var msg = null;
+				if (!devName) msg = 'Enter a device name.';
+				else if (UI.nameTooLong(devName)) msg = 'Name is too long. Accents and emoji take extra room.';
+				else if (opts.config.devices.length >= MAX_DEVICES) msg = 'The device limit (' + MAX_DEVICES + ') is reached.';
+				Form.showError(devEl, devErr, msg);
+				if (msg) {
+					devEl.focus();
 					return;
 				}
-				if (UI.nameTooLong(devName)) {
-					showError(devEl, devErr, 'Name is too long. Accents and emoji take extra room.');
-					return;
-				}
-				if (opts.config.devices.length >= MAX_DEVICES) {
-					showError(devEl, devErr, 'The device limit (' + MAX_DEVICES + ') is reached.');
-					return;
-				}
-				showError(devEl, devErr, null);
 			}
 
-			modal.querySelector('[data-save]').disabled = true;
 			var write;
 			if (isNew) {
 				var commands = {};
@@ -330,35 +309,20 @@ window.BlasterLearn = (function () {
 			} else {
 				var cmds = {};
 				Object.keys(target.commands).forEach(function (k) { cmds[k] = target.commands[k]; });
-				cmds[name] = state.code;
+				// keep the slot's repeat settings
+				cmds[name] = Object.assign({}, target.commands[name], state.code);
 				write = Data.saveDevice(target.id, { commands: cmds }, opts.rev);
 			}
-			write.then(function (res) {
-				if (res.conflict) {
-					UI.toast('This config changed in another tab. Reloading…');
-					setTimeout(function () { location.reload(); }, 1200);
-					return;
-				}
-				if (res.rejected) {
-					UI.toastNotSaved(res);
-					modal.querySelector('[data-save]').disabled = false;
-					return;
-				}
+			UI.busy(modal.querySelector('[data-save]'), write).then(function (res) {
+				if (UI.writeFailed(res)) return;
 				close();
-				UI.toast('Saved');
+				UI.toast('Saved.');
 				if (opts.onSaved) opts.onSaved(res);
 			});
 		}
 
-		scrim.addEventListener('click', function (e) {
-			if (e.target === scrim) close();
-		});
-		document.addEventListener('keydown', onKey);
 		setStep('listen');
-		// force a style pass so the .is-open entrance transition runs
-		void scrim.offsetWidth;
-		scrim.classList.add('is-open');
-		focusStep();
+		m.show(modal.querySelector('[data-autofocus]'));
 	}
 
 	return { open: open };
