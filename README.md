@@ -16,7 +16,7 @@ Control is over HomeKit only (encrypted and authenticated by HAP). Configuration
 
 ## Hardware
 
-The reference build targets the Waveshare ESP32-S3-Zero (ESP32-S3FH4R2). A second target for a bare ESP32-S3-WROOM-1-N16R8 board is also included. Every GPIO and RF parameter is overridable with a build flag, so a different board, pin map, crystal, or band is a configuration change with no source edits.
+The reference build targets the Waveshare ESP32-S3-Zero (ESP32-S3FH4R2). A second target for a bare ESP32-S3-WROOM-1-N16R8 board is also included. The radio, infrared and LED pins, the crystal and the RF tuning are overridable with the build flags below, so a different pin map or crystal needs no source edits. The recovery button is fixed to GPIO0.
 
 ### Bill of materials (reference build)
 
@@ -71,20 +71,24 @@ The two radios are fixed at 315 and 433 MHz, which covers most consumer fixed-co
 Built with [PlatformIO](https://platformio.org/). Two device environments ship: `lolin_s3_mini` for the Waveshare Zero reference build, and `pcb` for the ESP32-S3-WROOM-1-N16R8 board.
 
 - Build: `pio run -e lolin_s3_mini` (or `-e pcb`)
-- Flash over USB, then monitor: `pio run -e lolin_s3_mini -t upload` then `pio device monitor -b 115200`
+- Flash over USB, then monitor: `pio run -e lolin_s3_mini -t upload` then `pio device monitor -e lolin_s3_mini -b 115200`
+
+On the `pcb` board always pass `-e pcb` to the monitor (`pio device monitor -e pcb -b 115200`): that environment keeps DTR and RTS off, which can otherwise reset the chip and turn the IR LEDs on.
+
+To flash a board that already runs this firmware, first enter USB flash mode (hold BOOT while tapping RST), and tap RST again after the upload to start the app. On Windows, set `PYTHONIOENCODING=utf-8` first, or the upload can hang partway.
 
 The first flash must go over USB and uses a custom partition table (no SPIFFS, dual OTA slots): `partitions.csv` for the 4 MB Zero, `partitions_16mb.csv` for the 16 MB board. The table cannot be changed over the air, so it has to be right before the first OTA. Web UI assets are bundled into the firmware at build time.
 
 ## First-time setup
 
-On a board with no stored WiFi credentials, the device starts an open, time-boxed SoftAP and serves a captive-portal wizard:
+On a board with no stored WiFi credentials, the device starts an open SoftAP (restarted every 10 minutes until setup is finished) and serves a captive-portal wizard:
 
 1. Join the device's WiFi network; the wizard opens automatically.
 2. Choose your home WiFi and enter its password; the device connects live to verify it.
 3. Set the HomeKit pairing code (a random code is pre-filled; you can override it).
-4. The done screen shows the pairing code, a pairing QR, a one-time setup nonce, and the device's address on your network, then reboots onto your WiFi.
+4. The done screen shows the pairing code, a pairing QR, a one-time web setup code, and the device's address on your network, then reboots onto your WiFi.
 
-Then pair in the Apple Home app (scan the QR or enter the code), browse to the device over HTTPS, enter the one-time nonce, and set the web admin password. The admin password is only set over HTTPS, never over the open SoftAP.
+Then pair in the Apple Home app (scan the QR or enter the code), browse to the device over HTTPS, enter the web setup code, and set the web admin password. The admin password is never set over the open SoftAP, and it is sent over HTTPS unless HTTPS is off, as in safe mode.
 
 ## Usage
 
@@ -92,27 +96,27 @@ Open the device's address over HTTPS (the self-signed certificate gives a one-ti
 
 - Add a device, choose its HomeKit type, and name it.
 - Learn a code: arm a capture, press the original remote a few times, and bind it to a command. The band and IR carrier are detected automatically.
-- Set per-command repeat behavior, toggle the status LED, and export or import the configuration as a backup.
+- Set per-command repeat behavior, toggle the status LED, and download or restore a backup. Restoring keeps the current HTTPS, port, proxy and domain settings.
 
 ## Over-the-air updates
 
-OTA uses a per-device password (auto-generated on first boot, shown read-only and regenerable on the settings page). To push a build (the bundled PlatformIO Python provides `espota.py`):
+OTA uses a per-device password (auto-generated on first boot, shown read-only and regenerable on the settings page). To push a build (`espota.py` ships with the Arduino framework package):
 
 ```sh
-espota.py -i <device-ip> -p 3232 -a <password> -f .pio/build/<env>/firmware.bin
+<python> <home>/.platformio/packages/framework-arduinoespressif32/tools/espota.py -i <device-ip> -p 3232 -a <password> -f .pio/build/<env>/firmware.bin
 ```
 
-On Windows the device connects back to the host to pull the image, so allow PlatformIO's base Python (`.platformio\python3\python.exe`, not the one in `penv`) through the firewall, and pass `-I <host-lan-ip>` if the host has virtual network adapters. Images are validated before install, and one that crashes early in boot reverts to the previous slot. Always USB-test a build before pushing it over the air.
+`<python>` is any Python 3; on Windows use PlatformIO's base Python, `<home>\.platformio\python3\python.exe`. There the device connects back to the host to pull the image, so allow that same `python.exe` (not the one in `penv`) through the firewall, and pass `-I <host-lan-ip>` if the host has virtual network adapters. Images are validated before install, and one that crashes early in boot reverts to the previous slot. Always USB-test a build before pushing it over the air.
 
 ## Recovery
 
 Recovery is physical, since a bad network setting can lock out the web UI:
 
-- Hold the onboard BOOT button while running: about 5 seconds enters safe mode, about 10 seconds triggers a factory reset.
-- Power-cycle three times to enter safe mode on a sealed unit with no button access.
+- Hold the onboard BOOT button while running, then release: 5 to 10 seconds enters safe mode, more than 10 seconds erases everything (factory reset). Nothing happens until you let go.
+- Power-cycle three times to enter safe mode on a sealed unit with no button access. Leave it powered for about 5 seconds each time, and under 10.
 - Hold BOOT while resetting to enter USB flash mode.
 
-Safe mode boots the web UI on known-good network defaults while keeping your devices and codes. Factory reset wipes everything, including pairing and WiFi credentials, returning the next boot to onboarding.
+Safe mode boots the web UI on known-good network defaults while keeping your devices and codes. It uses plain HTTP, so open `http://<device-ip>/`. Factory reset wipes everything, including pairing and WiFi credentials, returning the next boot to onboarding.
 
 ## License
 
