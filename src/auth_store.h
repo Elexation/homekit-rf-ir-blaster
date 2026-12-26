@@ -32,8 +32,6 @@ public:
 	bool getOtaPassword(std::string& out);  // false if absent; out untouched
 	bool setOtaPassword(const std::string& pw);
 
-	void eraseAll();  // factory reset: drop credential, nonce, setup code, OTA password together
-
 private:
 	nvs_handle_t handle_ = 0;
 	bool         ok_     = false;

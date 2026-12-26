@@ -63,7 +63,8 @@ void setup() {
 	setLedEnabled(res.config.settings.ledEnabled);  // not a network setting, so use the real value, not the safe-mode copy
 
 	web::begin(effective);            // stash settings before the WiFi callback can fire
-	web::configApiBegin(res.config);  // seed the config API before the server starts
+	const bool unreadable = res.usedDefaults && res.status != config::DecodeStatus::Absent;
+	web::configApiBegin(res.config, unreadable);  // seed the config API before the server starts
 	buildAccessories(res.config);
 }
 

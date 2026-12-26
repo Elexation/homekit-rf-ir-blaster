@@ -117,6 +117,7 @@ esp_err_t handle(httpd_req_t* req, runtime::Scheme scheme) {
 	if (d.action == runtime::Action::Redirect) {
 		httpd_resp_set_status(req, "301 Moved Permanently");
 		httpd_resp_set_hdr(req, "Location", d.location.c_str());  // outlives the send
+		httpd_resp_set_hdr(req, "Cache-Control", "no-store");  // settings or safe mode can change it
 		return httpd_resp_send(req, nullptr, 0);
 	}
 	if (d.action == runtime::Action::Reject) {
@@ -159,6 +160,13 @@ void startPlain(uint16_t port, uint16_t ctrlPort, esp_err_t (*fn)(httpd_req_t*),
 	conf.ctrl_port       = ctrlPort;  // must differ from any other running httpd instance
 	conf.uri_match_fn    = httpd_uri_match_wildcard;
 	conf.max_uri_handlers = 16;
+	if (withApi) {
+		conf.stack_size = 10240;  // same handlers as the HTTPS server
+	} else {
+		// Redirects only: leave shared sockets to HTTPS and HomeKit.
+		conf.max_open_sockets = 2;
+		conf.lru_purge_enable = true;
+	}
 	if (httpd_start(&g_plain, &conf) == ESP_OK) {
 		if (withApi) {
 			registerAuthApi(g_plain);    // specific paths before the wildcard catch-all

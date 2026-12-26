@@ -4,6 +4,7 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <esp_random.h>
 #include <esp_http_server.h>
 #include <nvs_flash.h>
 #include <freertos/FreeRTOS.h>
@@ -11,6 +12,7 @@
 
 #include <ArduinoJson.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +23,7 @@
 #include "config_codec.h"
 #include "config_json.h"
 #include "config_validate.h"
+#include "http_body.h"
 #include "learn.h"
 #include "nvs_blob_store.h"
 #include "recovery.h"
@@ -32,14 +35,15 @@ namespace web {
 
 namespace {
 
-// Config payload ceiling plus slack; rev rides in the query string, not the body.
-constexpr size_t kMaxBody = config::MAX_CONFIG_BYTES + 2048;
+// Room for one more learned code, so an oversized save still gets a clear error.
+constexpr size_t kMaxBody = config::MAX_CONFIG_BYTES + 8192;
 
 // Shown until onboarding stores the pairing code.
 constexpr char kSetupCodePlaceholder[] = "Not available";
 
 config::Config        g_config;          // authoritative copy; touched only on the httpd task
-uint32_t              g_rev = 1;          // bumped per successful write; RAM-only, resets on reboot
+uint32_t              g_rev = 1;          // bumped per successful write; RAM-only, random start per boot
+bool                  g_unreadable = false;  // stored config failed to load; a save would destroy it
 config::NvsBlobStore* g_store = nullptr;
 std::string           g_setupCode;       // formatted pairing code for /api/status; empty until onboarded
 std::string           g_otaPassword;     // per-device OTA password for /api/status; set on first boot
@@ -68,24 +72,6 @@ std::string headerValue(httpd_req_t* req, const char* name) {
 	return v;
 }
 
-bool readBody(httpd_req_t* req, std::string& out) {
-	out.clear();
-	size_t total = req->content_len;
-	if (total > kMaxBody)
-		return false;
-	out.resize(total);
-	size_t got = 0;
-	while (got < total) {
-		int r = httpd_req_recv(req, &out[got], total - got);
-		if (r == HTTPD_SOCK_ERR_TIMEOUT)
-			continue;
-		if (r <= 0)
-			return false;
-		got += static_cast<size_t>(r);
-	}
-	return true;
-}
-
 esp_err_t sendJson(httpd_req_t* req, const char* status, const std::string& body) {
 	httpd_resp_set_status(req, status);
 	httpd_resp_set_type(req, "application/json");
@@ -110,6 +96,15 @@ bool requireCsrf(httpd_req_t* req, esp_err_t& err) {
 	return false;
 }
 
+// These calls take no body. Refuse one: the server would drain it with no deadline.
+bool requireNoBody(httpd_req_t* req, esp_err_t& err) {
+	if (req->content_len == 0)
+		return true;
+	sendJson(req, "400 Bad Request", "{\"ok\":false,\"error\":\"size\"}");
+	err = ESP_FAIL;  // close socket, skip unread body
+	return false;
+}
+
 uint32_t queryRev(httpd_req_t* req) {
 	char q[64];
 	if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK)
@@ -120,12 +115,12 @@ uint32_t queryRev(httpd_req_t* req) {
 	return static_cast<uint32_t>(strtoul(val, nullptr, 10));
 }
 
-// True if ?restart=1 is set.
-bool queryRestart(httpd_req_t* req) {
+// True if ?<name>=1 is set.
+bool queryFlag(httpd_req_t* req, const char* name) {
 	char q[64];
 	char val[4];
 	return httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
-	       httpd_query_key_value(q, "restart", val, sizeof(val)) == ESP_OK &&
+	       httpd_query_key_value(q, name, val, sizeof(val)) == ESP_OK &&
 	       strcmp(val, "1") == 0;
 }
 
@@ -133,9 +128,11 @@ void enqueue(Pending action) {
 	if (!g_lock)
 		return;
 	xSemaphoreTake(g_lock, portMAX_DELAY);
-	if (action == Pending::Apply)
-		g_pendingCfg = g_config;
-	g_pending = action;
+	if (action >= g_pending) {  // keep queued restart or reset
+		if (action == Pending::Apply)
+			g_pendingCfg = g_config;
+		g_pending = action;
+	}
 	xSemaphoreGive(g_lock);
 }
 
@@ -145,7 +142,8 @@ const char* pairingText() {
 		case HS_CONNECTED:       return "Paired";
 		case HS_WIFI_NEEDED:
 		case HS_WIFI_CONNECTING: return "Connecting";
-		default:                 return "Not paired";
+		case HS_PAIRING_NEEDED:  return "Not paired";
+		default:                 return "Unknown";
 	}
 }
 
@@ -172,42 +170,55 @@ esp_err_t handleGetStatus(httpd_req_t* req) {
 	std::string body = "{\"ip\":\"" + ip + "\",\"wifi\":\"" + wifi + "\",\"setupCode\":\"" +
 	                   code + "\",\"pairing\":\"" + pairingText() + "\",\"otaPassword\":\"" +
 	                   g_otaPassword + "\",\"safeMode\":" +
-	                   (recovery::inSafeMode() ? "true" : "false") + "}";
+	                   (recovery::inSafeMode() ? "true" : "false") + ",\"configUnreadable\":" +
+	                   (g_unreadable ? "true" : "false") + "}";
 	return sendJson(req, "200 OK", body);
 }
 
 // Whole-config write: rev guard, parse/validate/persist, then live apply or (network
 // change) persist-then-restart. Enqueues for the loop task; never touches HAP here.
 esp_err_t handlePostConfig(httpd_req_t* req) {
-	esp_err_t err;
-	if (!requireSession(req, err))
-		return err;
-
+	// Read body before any reply: the server drains leftovers with no deadline.
 	std::string body;
-	if (!readBody(req, body))  // drain the body before any early-return keeps keep-alive in sync
-		return sendJson(req, "400 Bad Request", "{\"ok\":false,\"error\":\"size\"}");
+	if (!readBody(req, body, kMaxBody)) {
+		sendJson(req, "400 Bad Request", req->content_len > kMaxBody
+		                                     ? "{\"ok\":false,\"error\":\"size\"}"
+		                                     : "{\"ok\":false,\"error\":\"read\"}");
+		return ESP_FAIL;  // close socket, skip unread body
+	}
 
-	if (!requireCsrf(req, err))
+	esp_err_t err;
+	if (!requireSession(req, err) || !requireCsrf(req, err))
 		return err;
+	if (body.size() > config::MAX_CONFIG_BYTES)
+		return sendJson(req, "400 Bad Request", "{\"ok\":false,\"error\":\"size\"}");
 
 	if (queryRev(req) != g_rev)
 		return sendJson(req, "200 OK",
 		                "{\"conflict\":true,\"rev\":" + std::to_string(g_rev) + "}");
 
+	// Never overwrite an unreadable config unless the user agreed.
+	if (g_unreadable && !queryFlag(req, "replace"))
+		return sendJson(req, "409 Conflict", "{\"ok\":false,\"error\":\"unreadable\"}");
+
 	config::Config incoming;
 	if (!config::fromJson(body.c_str(), body.size(), incoming))
 		return sendJson(req, "400 Bad Request", "{\"ok\":false,\"error\":\"parse\"}");
-	if (config::validate(incoming) != config::ValidateError::Ok)
+	// Never reuse ids: Apple Home ties rooms and automations to them.
+	incoming.nextDeviceId = std::max(incoming.nextDeviceId, g_config.nextDeviceId);
+	if (config::validateIncoming(incoming) != config::ValidateError::Ok)
 		return sendJson(req, "400 Bad Request", "{\"ok\":false,\"error\":\"invalid\"}");
+	std::string cfg;  // encode the echo first: a failure after saving would look unsaved
+	if (!config::toJson(incoming, cfg))
+		return sendJson(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"encode\"}");
 	if (!config::save(*g_store, incoming))
 		return sendJson(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"store\"}");
 
-	bool restart = queryRestart(req) || config::requiresRestart(g_config.settings, incoming.settings);
+	bool restart = queryFlag(req, "restart") || config::requiresRestart(g_config.settings, incoming.settings);
 	g_config = std::move(incoming);
+	g_unreadable = false;
 	uint32_t newRev = ++g_rev;
 
-	std::string cfg;
-	config::toJson(g_config, cfg);
 	std::string out = "{\"conflict\":false,\"rev\":" + std::to_string(newRev) +
 	                  ",\"restart\":" + (restart ? "true" : "false") +
 	                  ",\"config\":" + cfg + "}";
@@ -218,7 +229,7 @@ esp_err_t handlePostConfig(httpd_req_t* req) {
 
 esp_err_t handleFactoryReset(httpd_req_t* req) {
 	esp_err_t err;
-	if (!requireSession(req, err) || !requireCsrf(req, err))
+	if (!requireNoBody(req, err) || !requireSession(req, err) || !requireCsrf(req, err))
 		return err;
 	esp_err_t res = sendJson(req, "200 OK", "{\"ok\":true}");
 	enqueue(Pending::Factory);
@@ -228,7 +239,7 @@ esp_err_t handleFactoryReset(httpd_req_t* req) {
 // Reboot after persisting: HomeSpan binds the OTA password once at begin(), so setup() re-arms it.
 esp_err_t handleRegenOtaPassword(httpd_req_t* req) {
 	esp_err_t err;
-	if (!requireSession(req, err) || !requireCsrf(req, err))
+	if (!requireNoBody(req, err) || !requireSession(req, err) || !requireCsrf(req, err))
 		return err;
 	std::string pw = runtime::makeOtaPassword();
 	runtime::AuthStore auth;
@@ -280,18 +291,22 @@ esp_err_t handleLearnPoll(httpd_req_t* req) {
 	}
 	if (phase == LearnPhase::Captured) {
 		std::string cj;
-		config::codeToJson(code, cj);
+		if (!config::codeToJson(code, cj))
+			return sendJson(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"encode\"}");
 		return sendJson(req, "200 OK", "{\"ok\":true,\"code\":" + cj + "}");
 	}
 	if (phase == LearnPhase::Failed)
 		return sendJson(req, "200 OK",
 		                std::string("{\"ok\":false,\"reason\":\"") + failReasonText(reason) + "\"}");
+	// Canceled elsewhere, or lost to a reboot?
+	if (phase == LearnPhase::Idle || phase == LearnPhase::CancelReq)
+		return sendJson(req, "200 OK", "{\"ok\":false,\"reason\":\"timeout\"}");
 	return sendJson(req, "200 OK", "{\"status\":\"listening\"}");
 }
 
 esp_err_t handleLearnCancel(httpd_req_t* req) {
 	esp_err_t err;
-	if (!requireSession(req, err))
+	if (!requireNoBody(req, err) || !requireSession(req, err))
 		return err;
 	if (g_learnLock) {
 		xSemaphoreTake(g_learnLock, portMAX_DELAY);
@@ -314,9 +329,10 @@ void registerUri(httpd_handle_t server, const char* path, httpd_method_t method,
 
 }  // namespace
 
-void configApiBegin(const config::Config& cfg) {
+void configApiBegin(const config::Config& cfg, bool unreadable) {
 	g_config = cfg;
-	g_rev    = 1;
+	g_unreadable = unreadable;
+	g_rev    = esp_random() >> 1;  // so a tab from before a reboot conflicts
 	g_store  = new config::NvsBlobStore();
 	g_lock   = xSemaphoreCreateMutex();
 	g_learnLock = xSemaphoreCreateMutex();
@@ -394,7 +410,8 @@ void pollLearnApi() {
 		case LearnPhase::CancelReq:
 			cancelLearn();
 			xSemaphoreTake(g_learnLock, portMAX_DELAY);
-			g_learnPhase = LearnPhase::Idle;
+			if (g_learnPhase == LearnPhase::CancelReq)  // keep a start that raced the cancel
+				g_learnPhase = LearnPhase::Idle;
 			xSemaphoreGive(g_learnLock);
 			break;
 		case LearnPhase::Listening: {

@@ -26,6 +26,16 @@ void tearDown() {}
 
 // --- LoginThrottle ---
 
+// A shared address gets its own, higher limit.
+static void test_shared_limit() {
+	LoginThrottle t;
+	for (int i = 0; i < LoginThrottle::kMaxSharedFailures - 1; ++i)
+		t.recordFailure(9, 1000, LoginThrottle::kMaxSharedFailures);
+	TEST_ASSERT_FALSE(t.isLocked(9, 1000));
+	t.recordFailure(9, 1000, LoginThrottle::kMaxSharedFailures);
+	TEST_ASSERT_TRUE(t.isLocked(9, 1000));
+}
+
 // The Nth (5th) failure locks; the table starts unlocked.
 static void test_locks_at_threshold() {
 	LoginThrottle t;
@@ -180,11 +190,11 @@ static void test_client_key_trusted_x_real_ip() {
 	                         deriveClientKey(peer, true, "203.0.113.7", ""));
 }
 
-// With no X-Real-IP, the first X-Forwarded-For hop (the original client) is the key.
-static void test_client_key_trusted_forwarded_for_first_hop() {
+// Only the proxy writes the last X-Forwarded-For hop; earlier hops can be faked.
+static void test_client_key_trusted_forwarded_for_last_hop() {
 	uint32_t peer = ip(10, 0, 0, 1);
 	TEST_ASSERT_EQUAL_UINT32(ip(198, 51, 100, 4),
-	                         deriveClientKey(peer, true, "", "198.51.100.4, 10.0.0.1"));
+	                         deriveClientKey(peer, true, "", "10.9.9.9, 198.51.100.4"));
 }
 
 // A trusted proxy with a missing or malformed header falls back to the socket peer.
@@ -236,6 +246,27 @@ static void test_policy_canonical_host_redirect() {
 	Decision d = evaluate(req(Scheme::Https, "192.168.1.50", "/"), st);
 	TEST_ASSERT_EQUAL_INT(static_cast<int>(Action::Redirect), static_cast<int>(d.action));
 	TEST_ASSERT_EQUAL_STRING("https://blaster.local/", d.location.c_str());
+}
+
+// Redirects keep a custom port for direct clients, and drop it behind a proxy.
+static void test_policy_redirect_port() {
+	Settings st;
+	st.listenPort = 8443;
+	Decision d = evaluate(req(Scheme::Http, "192.168.1.50", "/a"), st);
+	TEST_ASSERT_EQUAL_STRING("https://192.168.1.50:8443/a", d.location.c_str());
+	st.canonicalDomain = "blaster.local";
+	d = evaluate(req(Scheme::Https, "192.168.1.50:8443", "/a"), st);
+	TEST_ASSERT_EQUAL_STRING("https://blaster.local:8443/a", d.location.c_str());
+	st.trustedProxy = true;
+	d = evaluate(req(Scheme::Http, "192.168.1.50", "/a", false, "https"), st);
+	TEST_ASSERT_EQUAL_STRING("https://blaster.local/a", d.location.c_str());
+}
+
+// An empty canonical domain serves any host.
+static void test_policy_no_canonical_serves_any_host() {
+	Settings st;
+	TEST_ASSERT_EQUAL_INT(static_cast<int>(Action::Serve),
+	    static_cast<int>(evaluate(req(Scheme::Https, "10.1.2.3", "/"), st).action));
 }
 
 // The canonical host over HTTPS is served; a port suffix, case, and trailing dot match.
@@ -732,6 +763,7 @@ static void test_setup_make_nonce() {
 int main(int, char**) {
 	UNITY_BEGIN();
 	RUN_TEST(test_locks_at_threshold);
+	RUN_TEST(test_shared_limit);
 	RUN_TEST(test_below_threshold_not_locked);
 	RUN_TEST(test_lockout_expires_and_resets);
 	RUN_TEST(test_success_resets_failures);
@@ -746,12 +778,14 @@ int main(int, char**) {
 	RUN_TEST(test_three_cycle_chain);
 	RUN_TEST(test_client_key_direct_uses_peer);
 	RUN_TEST(test_client_key_trusted_x_real_ip);
-	RUN_TEST(test_client_key_trusted_forwarded_for_first_hop);
+	RUN_TEST(test_client_key_trusted_forwarded_for_last_hop);
 	RUN_TEST(test_client_key_trusted_bad_header_falls_back);
 	RUN_TEST(test_client_key_untrusted_ignores_spoofed_headers);
 	RUN_TEST(test_policy_loopback_always_serves);
 	RUN_TEST(test_policy_http_upgrades_to_https);
 	RUN_TEST(test_policy_canonical_host_redirect);
+	RUN_TEST(test_policy_redirect_port);
+	RUN_TEST(test_policy_no_canonical_serves_any_host);
 	RUN_TEST(test_policy_canonical_host_served);
 	RUN_TEST(test_policy_plain_http_allowed);
 	RUN_TEST(test_policy_trusted_forwarded_proto_https_serves);

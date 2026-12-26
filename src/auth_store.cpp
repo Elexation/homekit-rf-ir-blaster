@@ -105,16 +105,6 @@ bool AuthStore::setOtaPassword(const std::string& pw) {
 	return nvs_commit(handle_) == ESP_OK;
 }
 
-void AuthStore::eraseAll() {
-	if (!ok_)
-		return;
-	nvs_erase_key(handle_, KEY_CRED);
-	nvs_erase_key(handle_, KEY_NONCE);
-	nvs_erase_key(handle_, KEY_CODE);
-	nvs_erase_key(handle_, KEY_OTAPW);
-	nvs_commit(handle_);
-}
-
 std::string makeOtaPassword() {
 	uint8_t buf[16];
 	esp_fill_random(buf, sizeof(buf));

@@ -1,5 +1,6 @@
 #include "session.h"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -39,10 +40,10 @@ static bool parseUint64(const std::string& s, uint64_t& out) {
 	for (char c : s) {
 		if (c < '0' || c > '9')
 			return false;
-		uint64_t nv = v * 10 + uint64_t(c - '0');
-		if (nv < v)  // overflow
+		uint64_t digit = uint64_t(c - '0');
+		if (v > (UINT64_MAX - digit) / 10)  // overflow
 			return false;
-		v = nv;
+		v = v * 10 + digit;
 	}
 	out = v;
 	return true;

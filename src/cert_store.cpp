@@ -20,8 +20,7 @@ constexpr char NVS_NAMESPACE[] = "rfircert";  // distinct from config + auth nam
 constexpr char KEY_CERT[]      = "cert";
 constexpr char KEY_KEY[]       = "key";
 
-// Clock-independent validity: the ESP32 has no RTC (boots at 1970 until NTP), so a wide
-// near-epoch..far-future window keeps the cert valid regardless of clock.
+// Fixed wide window: device clock is unset when cert is made.
 constexpr char NOT_BEFORE[]   = "20200101000000";
 constexpr char NOT_AFTER[]    = "20991231235959";
 constexpr char SUBJECT_NAME[] = "CN=RF-IR Blaster";
@@ -51,7 +50,7 @@ bool generate(std::string& certPemOut, std::string& keyPemOut) {
 
 	bool          ok  = false;
 	const char*   pers = "rfir_cert";
-	unsigned char serial[] = {0x01};
+	unsigned char serial[16];
 	std::vector<unsigned char> certBuf(1536);  // off-stack: keygen already strains the task stack
 	std::vector<unsigned char> keyBuf(1024);
 
@@ -59,6 +58,10 @@ bool generate(std::string& certPemOut, std::string& keyPemOut) {
 		if (mbedtls_ctr_drbg_seed(&ctrDrbg, mbedtls_entropy_func, &entropy,
 		                          (const unsigned char*)pers, strlen(pers)) != 0)
 			break;
+		// Unique per cert: browsers refuse a reused issuer and serial.
+		if (mbedtls_ctr_drbg_random(&ctrDrbg, serial, sizeof(serial)) != 0)
+			break;
+		serial[0] = (serial[0] & 0x7F) | 0x01;  // positive and non-zero
 		if (mbedtls_pk_setup(&key, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY)) != 0)
 			break;
 		if (mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(key),

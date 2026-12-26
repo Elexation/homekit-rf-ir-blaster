@@ -7,7 +7,8 @@
 namespace web {
 
 // Seed the config API; call once from setup() before the server starts.
-void configApiBegin(const config::Config& cfg);
+// unreadable: stored config failed to load, so saves need the user's consent.
+void configApiBegin(const config::Config& cfg, bool unreadable);
 
 // Register the config/status/learn endpoints; before the catch-all, like registerAuthApi.
 void registerConfigApi(httpd_handle_t server);

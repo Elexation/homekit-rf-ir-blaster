@@ -58,7 +58,7 @@ uint32_t LoginThrottle::timeRemainingMs(uint32_t clientKey, uint32_t now) const 
 	return e->lockedUntil - now;
 }
 
-void LoginThrottle::recordFailure(uint32_t clientKey, uint32_t now) {
+void LoginThrottle::recordFailure(uint32_t clientKey, uint32_t now, uint8_t maxFailures) {
 	Entry* e = find(clientKey);
 	if (!e)
 		e = allocate(clientKey, now);
@@ -72,7 +72,7 @@ void LoginThrottle::recordFailure(uint32_t clientKey, uint32_t now) {
 	}
 	if (e->failures < 0xFF)
 		++e->failures;
-	if (e->failures >= kMaxFailures)
+	if (e->failures >= maxFailures)
 		e->lockedUntil = now + kLockoutMs;
 }
 

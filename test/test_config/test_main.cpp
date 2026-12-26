@@ -710,6 +710,60 @@ static void test_classify_led_only_is_live() {
 	TEST_ASSERT_FALSE(requiresRestart(base, led));
 }
 
+// New saves are stricter; validate() stays loose so stored configs still load.
+static void test_incoming_rules_only_for_new_saves() {
+	Config cfg = sampleConfig();
+	TEST_ASSERT_EQUAL_INT(static_cast<int>(ValidateError::Ok), static_cast<int>(validateIncoming(cfg)));
+	cfg.settings.https = true;
+	cfg.settings.listenPort = 80;
+	TEST_ASSERT_TRUE(isValid(cfg));
+	TEST_ASSERT_EQUAL_INT(static_cast<int>(ValidateError::HttpsOnRedirectPort),
+	                      static_cast<int>(validateIncoming(cfg)));
+	cfg = sampleConfig();
+	cfg.devices[0].name.clear();
+	TEST_ASSERT_TRUE(isValid(cfg));
+	TEST_ASSERT_EQUAL_INT(static_cast<int>(ValidateError::EmptyName),
+	                      static_cast<int>(validateIncoming(cfg)));
+	cfg = sampleConfig();
+	cfg.nextDeviceId = 65535;
+	TEST_ASSERT_TRUE(isValid(cfg));
+	TEST_ASSERT_EQUAL_INT(static_cast<int>(ValidateError::NextIdTooHigh),
+	                      static_cast<int>(validateIncoming(cfg)));
+}
+
+static bool parses(const std::string& json) {
+	Config out;
+	return fromJson(json.c_str(), json.size(), out);
+}
+
+static std::string withCommand(const std::string& code) {
+	return "{\"devices\":[{\"id\":2,\"service\":\"Switch\",\"name\":\"TV\",\"commands\":{\"on\":" +
+	       code + "}}]}";
+}
+
+// Unknown kinds, bad pulses, bad versions and files with no device list are refused.
+static void test_damaged_import_rejected() {
+	TEST_ASSERT_TRUE(parses(withCommand("{\"kind\":\"ir\",\"carrierHz\":38000,\"pulses\":[500,500]}")));
+	TEST_ASSERT_FALSE(parses(withCommand("{\"kind\":\"IR\",\"pulses\":[500,500]}")));
+	TEST_ASSERT_FALSE(parses(withCommand("{\"kind\":\"ir\",\"pulses\":[500,70000]}")));
+	TEST_ASSERT_FALSE(parses(withCommand("{\"kind\":\"ir\",\"pulses\":[500,\"x\"]}")));
+	TEST_ASSERT_FALSE(parses(withCommand("{\"kind\":5,\"pulses\":[500,500]}")));
+	TEST_ASSERT_FALSE(parses(withCommand("{\"pulses\":[500,500]}")));
+	TEST_ASSERT_TRUE(parses(withCommand("{}")));
+	TEST_ASSERT_TRUE(parses("{\"devices\":[]}"));
+	TEST_ASSERT_FALSE(parses("{\"name\":\"other app\"}"));
+	TEST_ASSERT_FALSE(parses("{\"schemaVersion\":\"3\",\"devices\":[]}"));
+	TEST_ASSERT_FALSE(parses("{\"schemaVersion\":70000,\"devices\":[]}"));
+}
+
+// Control characters are dropped; quotes and backslashes stay.
+static void test_control_characters_dropped_from_names() {
+	const std::string json = "{\"devices\":[{\"id\":2,\"service\":\"Switch\",\"name\":\"A\\u0001B\\\"\\\\\"}]}";
+	Config out;
+	TEST_ASSERT_TRUE(fromJson(json.c_str(), json.size(), out));
+	TEST_ASSERT_EQUAL_STRING("AB\"\\", out.devices[0].name.c_str());
+}
+
 int main(int, char**) {
 	UNITY_BEGIN();
 	RUN_TEST(test_roundtrip_save_load);
@@ -747,5 +801,8 @@ int main(int, char**) {
 	RUN_TEST(test_classify_identical_is_live);
 	RUN_TEST(test_classify_each_field_requires_restart);
 	RUN_TEST(test_classify_led_only_is_live);
+	RUN_TEST(test_incoming_rules_only_for_new_saves);
+	RUN_TEST(test_damaged_import_rejected);
+	RUN_TEST(test_control_characters_dropped_from_names);
 	return UNITY_END();
 }

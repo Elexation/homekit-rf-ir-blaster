@@ -19,7 +19,7 @@ const char* csrfCookieName(bool secure);
 // Strict-Transport-Security value; the device sends it only when https.
 std::string hstsHeader();
 
-// Static response headers for every config-panel response. Cache-Control is NOT here:
+// Static response headers for every asset response. Cache-Control is NOT here:
 // it is per-response (see below), and sending it twice would emit a duplicate header.
 struct SecurityHeader {
 	const char* name;

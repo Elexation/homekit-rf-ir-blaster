@@ -42,6 +42,15 @@ static Scheme effectiveScheme(const Request& req, bool trustedProxy) {
 	return isHttps ? Scheme::Https : Scheme::Http;
 }
 
+// ":port" for a direct client. Empty for default port or behind a proxy.
+static std::string portSuffix(const Request& req, const config::Settings& settings, Scheme scheme) {
+	const bool viaProxy = settings.trustedProxy && !req.forwardedProto.empty();
+	const uint16_t defaultPort = scheme == Scheme::Https ? 443 : 80;
+	if (viaProxy || settings.listenPort == defaultPort)
+		return std::string();
+	return ":" + std::to_string(settings.listenPort);
+}
+
 Decision evaluate(const Request& req, const config::Settings& settings) {
 	if (req.isLoopback)
 		return { Action::Serve, {} };
@@ -54,14 +63,15 @@ Decision evaluate(const Request& req, const config::Settings& settings) {
 	if (settings.https && eff == Scheme::Http) {
 		const std::string& h =
 		    settings.canonicalDomain.empty() ? host : settings.canonicalDomain;
-		return { Action::Redirect, "https://" + h + req.target };
+		return { Action::Redirect, "https://" + h + portSuffix(req, settings, Scheme::Https) + req.target };
 	}
 
 	// Pin a mismatched Host to the canonical host once the scheme is acceptable.
 	if (canonicalActive && !settings.canonicalDomain.empty() &&
 	    !hostEquals(host, settings.canonicalDomain)) {
 		const char* scheme = (eff == Scheme::Https) ? "https://" : "http://";
-		return { Action::Redirect, scheme + settings.canonicalDomain + req.target };
+		return { Action::Redirect, scheme + settings.canonicalDomain + portSuffix(req, settings, eff) +
+		                             req.target };
 	}
 
 	return { Action::Serve, {} };

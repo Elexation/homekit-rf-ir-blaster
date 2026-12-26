@@ -25,10 +25,17 @@ enum class ValidateError {
 	BadCanonicalDomain,
 	NameTooLong,
 	BadRollingFlag,
+	EmptyName,
+	HttpsOnRedirectPort,
+	NextIdTooHigh,
 };
 
 // Structural bounds and invariants; byte-size and depth ceilings live in the codec.
 ValidateError validate(const Config& cfg);
+
+// validate(), plus rules for new saves only. A stored config failing
+// validate() loads as empty, so never move these there.
+ValidateError validateIncoming(const Config& cfg);
 
 inline bool isValid(const Config& cfg) {
 	return validate(cfg) == ValidateError::Ok;

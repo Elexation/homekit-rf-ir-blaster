@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "auth_store.h"
+#include "http_body.h"
 #include "security_headers.h"
 #include "setup_state.h"
 #include "ui.h"
@@ -32,6 +33,7 @@ namespace {
 
 constexpr uint32_t kPortalTimeoutMs = 10 * 60 * 1000;
 constexpr char     kApPrefix[]      = "RF-IR Blaster ";
+constexpr size_t   kMaxBody         = 1024;  // ssid + password + code only
 constexpr uint8_t  kBridgeCategory  = 2;  // HAP accessory category for a Bridge
 
 // Finish persist (SRP keygen, NVS) runs on the loop task; the httpd ~4 KB stack is too tight.
@@ -130,24 +132,6 @@ bool formField(const std::string& body, const std::string& key, std::string& out
 		i = amp + 1;
 	}
 	return false;
-}
-
-bool readBody(httpd_req_t* req, std::string& out) {
-	out.clear();
-	size_t total = req->content_len;
-	if (total > 1024)  // ssid + password + code only
-		return false;
-	out.resize(total);
-	size_t got = 0;
-	while (got < total) {
-		int r = httpd_req_recv(req, &out[got], total - got);
-		if (r == HTTPD_SOCK_ERR_TIMEOUT)
-			continue;
-		if (r <= 0)
-			return false;
-		got += static_cast<size_t>(r);
-	}
-	return true;
 }
 
 esp_err_t sendJson(httpd_req_t* req, const char* status, const std::string& body) {
@@ -249,8 +233,10 @@ esp_err_t handleNetworks(httpd_req_t* req) {
 // Kick off the live connect test; the loop task runs it, the page polls status.
 esp_err_t handleVerify(httpd_req_t* req) {
 	std::string body;
-	if (!readBody(req, body))
-		return sendJson(req, "400 Bad Request", "{\"ok\":false,\"error\":\"read\"}");
+	if (!web::readBody(req, body, kMaxBody)) {
+		sendJson(req, "400 Bad Request", "{\"ok\":false,\"error\":\"read\"}");
+		return ESP_FAIL;  // close socket, skip unread body
+	}
 	std::string ssid, pwd;
 	formField(body, "ssid", ssid);
 	formField(body, "password", pwd);
@@ -276,8 +262,10 @@ esp_err_t handleVerifyStatus(httpd_req_t* req) {
 
 esp_err_t handleFinish(httpd_req_t* req) {
 	std::string body;
-	if (!readBody(req, body))
-		return sendJson(req, "400 Bad Request", "{\"ok\":false,\"error\":\"read\"}");
+	if (!web::readBody(req, body, kMaxBody)) {
+		sendJson(req, "400 Bad Request", "{\"ok\":false,\"error\":\"read\"}");
+		return ESP_FAIL;
+	}
 
 	std::string ssid, pwd, code;
 	formField(body, "ssid", ssid);
@@ -299,7 +287,8 @@ esp_err_t handleFinish(httpd_req_t* req) {
 	xSemaphoreGive(g_mx);
 
 	// Wait for the loop task to persist + build the QR (SRP gen can take ~1-2 s).
-	for (int i = 0; i < 600; ++i) {
+	// 20 s: a Wi-Fi check may hold the loop task for 15 s first.
+	for (int i = 0; i < 1000; ++i) {
 		vTaskDelay(pdMS_TO_TICKS(20));
 		xSemaphoreTake(g_mx, portMAX_DELAY);
 		FinishState st = g_fstate;
@@ -365,8 +354,10 @@ void applyVerify() {
 	WiFi.disconnect(false);  // drop STA, keep the SoftAP up
 
 	xSemaphoreTake(g_mx, portMAX_DELAY);
-	g_verifyIp = ip;
-	g_vstate = ok ? VerifyState::Ok : VerifyState::Fail;
+	if (g_vssid == ssid && g_vpwd == pwd) {  // newer request? Leave it to the next pass.
+		g_verifyIp = ip;
+		g_vstate = ok ? VerifyState::Ok : VerifyState::Fail;
+	}
 	xSemaphoreGive(g_mx);
 }
 
@@ -379,9 +370,6 @@ void applyFinish() {
 	code = g_code;
 	xSemaphoreGive(g_mx);
 
-	homeSpan.setWifiCredentials(ssid.c_str(), pwd.c_str());
-	homeSpan.setPairingCode(code.c_str());
-
 	std::string nonce, err;
 	runtime::AuthStore store;
 	if (store.ok()) {
@@ -389,11 +377,17 @@ void applyFinish() {
 			uint8_t rb[9];
 			esp_fill_random(rb, sizeof(rb));
 			nonce = runtime::makeNonce(rb, sizeof(rb));
-			store.setNonce(nonce);
+			if (!store.setNonce(nonce))
+				err = "store";
 		}
-		store.setSetupCode(code);
+		if (!store.setSetupCode(code))
+			err = "store";
 	} else {
 		err = "store";
+	}
+	if (err.empty()) {
+		homeSpan.setWifiCredentials(ssid.c_str(), pwd.c_str());
+		homeSpan.setPairingCode(code.c_str());
 	}
 
 	HapQR qr;

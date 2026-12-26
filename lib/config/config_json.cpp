@@ -11,6 +11,18 @@ static void readStr(JsonVariantConst v, std::string& dst) {
 	if (p) dst = p;
 }
 
+// Drop control characters: ArduinoJson writes them raw, breaking the JSON.
+static void readName(const char* p, std::string& dst) {
+	if (!p)
+		return;
+	dst.clear();
+	for (; *p; ++p) {
+		const unsigned char c = static_cast<unsigned char>(*p);
+		if (c >= 0x20 && c != 0x7F)
+			dst.push_back(*p);
+	}
+}
+
 static void writeCodeFields(JsonObject jc, const StoredCode& code) {
 	switch (code.kind) {
 		case CodeKind::RF:
@@ -61,6 +73,8 @@ bool toJson(const Config& cfg, std::string& out) {
 		}
 	}
 
+	if (doc.overflowed()) return false;  // out of memory: fields are missing
+
 	const size_t n = measureJson(doc);
 	if (n > MAX_CONFIG_BYTES) return false;
 
@@ -73,6 +87,7 @@ bool toJson(const Config& cfg, std::string& out) {
 bool codeToJson(const StoredCode& code, std::string& out) {
 	JsonDocument doc;
 	writeCodeFields(doc.to<JsonObject>(), code);
+	if (doc.overflowed()) return false;
 
 	const size_t n = measureJson(doc);
 	out.resize(n + 1);
@@ -103,6 +118,8 @@ bool fromJson(const char* data, size_t len, Config& out) {
 		doc, data, len, DeserializationOption::NestingLimit(NESTING_LIMIT));
 	if (err) return false;
 
+	if (!doc["schemaVersion"].isNull() && !doc["schemaVersion"].is<uint16_t>()) return false;
+	if (!doc["devices"].is<JsonArrayConst>()) return false;  // not a blaster config
 	const uint16_t fromVersion = doc["schemaVersion"] | static_cast<uint16_t>(SCHEMA_VERSION);
 	if (!migrateDoc(doc, fromVersion)) return false;  // unknown future version
 
@@ -123,14 +140,17 @@ bool fromJson(const char* data, size_t len, Config& out) {
 		JsonObjectConst jd = dv.as<JsonObjectConst>();
 		VirtualDevice d;
 		d.id                  = jd["id"] | d.id;
-		readStr(jd["service"], d.service);
-		readStr(jd["name"], d.name);
+		readName(jd["service"].as<const char*>(), d.service);
+		readName(jd["name"].as<const char*>(), d.name);
 
 		for (JsonPairConst kv : jd["commands"].as<JsonObjectConst>()) {
 			CommandSlot slot;
-			slot.name = kv.key().c_str();
+			readName(kv.key().c_str(), slot.name);
 			JsonObjectConst jc = kv.value().as<JsonObjectConst>();
-			const char* kind = jc["kind"] | "none";
+			const JsonVariantConst kindValue = jc["kind"];
+			// Damaged kind? Never turn a learned code into an empty slot.
+			if (!kindValue.is<const char*>() && (!kindValue.isNull() || jc["pulses"].size() > 0)) return false;
+			const char* kind = kindValue | "none";
 			if (std::strcmp(kind, "rf") == 0) {
 				slot.code.kind        = CodeKind::RF;
 				slot.code.freqMHz     = jc["freqMHz"] | slot.code.freqMHz;
@@ -139,11 +159,15 @@ bool fromJson(const char* data, size_t len, Config& out) {
 			} else if (std::strcmp(kind, "ir") == 0) {
 				slot.code.kind      = CodeKind::IR;
 				slot.code.carrierHz = jc["carrierHz"] | slot.code.carrierHz;
+			} else if (std::strcmp(kind, "none") != 0) {
+				return false;
 			}
 			JsonArrayConst pulses = jc["pulses"].as<JsonArrayConst>();
 			slot.code.pulses.reserve(pulses.size());
-			for (JsonVariantConst pv : pulses)
+			for (JsonVariantConst pv : pulses) {
+				if (!pv.is<uint16_t>()) return false;
 				slot.code.pulses.push_back(pv.as<uint16_t>());
+			}
 			slot.repeatCount   = jc["repeatCount"]   | slot.repeatCount;
 			slot.repeatDelayMs = jc["repeatDelayMs"] | slot.repeatDelayMs;
 			d.commands.push_back(std::move(slot));

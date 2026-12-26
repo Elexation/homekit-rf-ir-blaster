@@ -116,4 +116,22 @@ ValidateError validate(const Config& cfg) {
 	return ValidateError::Ok;
 }
 
+ValidateError validateIncoming(const Config& cfg) {
+	const ValidateError err = validate(cfg);
+	if (err != ValidateError::Ok)
+		return err;
+	if (cfg.settings.https && cfg.settings.listenPort == 80)
+		return ValidateError::HttpsOnRedirectPort;
+	if (cfg.nextDeviceId > MAX_NEXT_ID)
+		return ValidateError::NextIdTooHigh;
+	for (const auto& d : cfg.devices) {
+		if (d.name.empty())
+			return ValidateError::EmptyName;
+		for (const auto& slot : d.commands)
+			if (slot.name.empty())
+				return ValidateError::EmptyName;
+	}
+	return ValidateError::Ok;
+}
+
 }  // namespace config

@@ -5,6 +5,7 @@
 #include <esp_timer.h>
 #include <lwip/sockets.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 
@@ -13,6 +14,7 @@
 #include "client_key.h"
 #include "crypto_mbedtls.h"
 #include "csrf.h"
+#include "http_body.h"
 #include "login_throttle.h"
 #include "password.h"
 #include "security_headers.h"
@@ -79,8 +81,8 @@ uint32_t peerIpv4(httpd_req_t* req) {
 	return 0;
 }
 
-uint32_t clientKey(httpd_req_t* req) {
-	return runtime::deriveClientKey(peerIpv4(req), g_settings.trustedProxy,
+uint32_t clientKey(httpd_req_t* req, uint32_t peer) {
+	return runtime::deriveClientKey(peer, g_settings.trustedProxy,
 	                                headerValue(req, "X-Real-IP"),
 	                                headerValue(req, "X-Forwarded-For"));
 }
@@ -131,24 +133,6 @@ bool formField(const std::string& body, const std::string& key, std::string& out
 	return false;
 }
 
-bool readBody(httpd_req_t* req, std::string& out) {
-	out.clear();
-	size_t total = req->content_len;
-	if (total > kMaxBody)
-		return false;
-	out.resize(total);
-	size_t got = 0;
-	while (got < total) {
-		int r = httpd_req_recv(req, &out[got], total - got);
-		if (r == HTTPD_SOCK_ERR_TIMEOUT)
-			continue;
-		if (r <= 0)
-			return false;
-		got += static_cast<size_t>(r);
-	}
-	return true;
-}
-
 esp_err_t sendJson(httpd_req_t* req, const char* status, const std::string& body) {
 	httpd_resp_set_status(req, status);
 	httpd_resp_set_type(req, "application/json");
@@ -183,6 +167,12 @@ esp_err_t setSessionCookie(httpd_req_t* req, std::string& holder, const std::str
 	return httpd_resp_set_hdr(req, "Set-Cookie", holder.c_str());
 }
 
+void newSessionSecret() {
+	uint8_t secret[kSecretBytes];
+	esp_fill_random(secret, sizeof(secret));
+	g_sessionSecret.assign(reinterpret_cast<const char*>(secret), sizeof(secret));
+}
+
 // --- handlers ---
 
 esp_err_t handleCsrf(httpd_req_t* req) {
@@ -200,15 +190,20 @@ esp_err_t handleCsrf(httpd_req_t* req) {
 
 esp_err_t handleLogin(httpd_req_t* req) {
 	std::string body;
-	if (!readBody(req, body))
-		return sendJson(req, "400 Bad Request", "{\"ok\":false,\"error\":\"invalid\"}");
+	if (!readBody(req, body, kMaxBody)) {
+		sendJson(req, "400 Bad Request", "{\"ok\":false,\"error\":\"read\"}");
+		return ESP_FAIL;  // close socket, skip unread body
+	}
 	if (!checkCsrf(req, body, ""))  // no session yet at login
 		return sendForbidden(req);
 
 	uint32_t now = static_cast<uint32_t>(nowMs());
-	uint32_t key = clientKey(req);
-	if (g_throttle.isLocked(key, now)) {
-		uint32_t retry = g_throttle.timeRemainingMs(key, now);
+	// Count socket peer too: forwarded address can be faked.
+	uint32_t peer = peerIpv4(req);
+	uint32_t key  = clientKey(req, peer);
+	if (g_throttle.isLocked(key, now) || g_throttle.isLocked(peer, now)) {
+		uint32_t retry = std::max(g_throttle.timeRemainingMs(key, now),
+		                          g_throttle.timeRemainingMs(peer, now));
 		return sendJson(req, "200 OK",
 		                "{\"ok\":false,\"error\":\"locked\",\"retryMs\":" + std::to_string(retry) + "}");
 	}
@@ -219,9 +214,12 @@ esp_err_t handleLogin(httpd_req_t* req) {
 	          runtime::verifyPassword(g_crypto, password, record);
 	if (!ok) {
 		g_throttle.recordFailure(key, now);
+		if (peer != key)
+			g_throttle.recordFailure(peer, now, runtime::LoginThrottle::kMaxSharedFailures);
 		return sendJson(req, "200 OK", "{\"ok\":false,\"error\":\"invalid\"}");
 	}
 	g_throttle.recordSuccess(key, now);
+	g_throttle.recordSuccess(peer, now);
 
 	std::string holder;
 	setSessionCookie(req, holder,
@@ -231,8 +229,10 @@ esp_err_t handleLogin(httpd_req_t* req) {
 
 esp_err_t handleSetup(httpd_req_t* req) {
 	std::string body;
-	if (!readBody(req, body))
-		return sendJson(req, "400 Bad Request", "{\"ok\":false,\"error\":\"nonce\"}");
+	if (!readBody(req, body, kMaxBody)) {
+		sendJson(req, "400 Bad Request", "{\"ok\":false,\"error\":\"read\"}");
+		return ESP_FAIL;
+	}
 	if (!checkCsrf(req, body, ""))  // setup runs pre-credential, no session
 		return sendForbidden(req);
 
@@ -254,7 +254,7 @@ esp_err_t handleSetup(httpd_req_t* req) {
 	std::string record = runtime::deriveCredential(g_crypto, password, salt, sizeof(salt),
 	                                                runtime::kPbkdf2DefaultIterations);
 	if (record.empty() || !g_store->setCredential(record))
-		return sendJson(req, "200 OK", "{\"ok\":false,\"error\":\"weak\"}");
+		return sendJson(req, "200 OK", "{\"ok\":false,\"error\":\"store\"}");
 	g_store->clearNonce();
 
 	std::string holder;
@@ -265,10 +265,17 @@ esp_err_t handleSetup(httpd_req_t* req) {
 
 esp_err_t handleLogout(httpd_req_t* req) {
 	std::string body;
-	readBody(req, body);
-	if (!checkCsrf(req, body, sessionBinding(req)))  // authenticated: bind to the session
+	if (!readBody(req, body, kMaxBody)) {
+		sendJson(req, "400 Bad Request", "{\"ok\":false,\"error\":\"read\"}");
+		return ESP_FAIL;
+	}
+	const std::string binding = sessionBinding(req);
+	if (!checkCsrf(req, body, binding))  // authenticated: bind to the session
 		return sendForbidden(req);
 
+	// Signed in? End copied sessions too. Others must not sign the admin out.
+	if (!binding.empty())
+		newSessionSecret();
 	std::string cookie = runtime::clearSessionCookie(g_secureCookies);  // outlives the send
 	httpd_resp_set_hdr(req, "Set-Cookie", cookie.c_str());
 	return sendJson(req, "200 OK", "{\"ok\":true}");
@@ -299,7 +306,15 @@ bool hasValidSession(httpd_req_t* req) {
 }  // namespace
 
 bool sessionValid(httpd_req_t* req) {
-	return hasValidSession(req);
+	std::string sid;
+	if (!cookieValue(req, runtime::sessionCookieName(g_secureCookies), sid))
+		return false;
+	std::string next = runtime::refreshSession(g_crypto, g_sessionSecret, sid, nowMs());
+	if (next.empty())
+		return false;
+	static std::string cookie;  // must outlive the send
+	setSessionCookie(req, cookie, next);
+	return true;
 }
 
 bool csrfValid(httpd_req_t* req, const std::string& token) {
@@ -312,9 +327,7 @@ void authBegin(const config::Settings& settings) {
 	g_settings      = settings;
 	g_secureCookies = settings.https;
 
-	uint8_t secret[kSecretBytes];
-	esp_fill_random(secret, sizeof(secret));
-	g_sessionSecret.assign(reinterpret_cast<const char*>(secret), sizeof(secret));
+	newSessionSecret();
 
 	g_store = new runtime::AuthStore();
 	if (!g_store->ok()) {
@@ -327,7 +340,10 @@ void authBegin(const config::Settings& settings) {
 			uint8_t rb[kNonceBytes];
 			esp_fill_random(rb, sizeof(rb));
 			nonce = runtime::makeNonce(rb, sizeof(rb));
-			g_store->setNonce(nonce);
+			if (!g_store->setNonce(nonce)) {
+				Serial.println("auth: could not store the setup code; restart to try again");
+				return;
+			}
 		}
 		Serial.printf("\nauth: first-boot setup code: %s\n", nonce.c_str());
 		Serial.println("auth: enter it on the setup page to set the admin password\n");

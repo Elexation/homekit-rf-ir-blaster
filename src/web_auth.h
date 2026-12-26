@@ -27,7 +27,7 @@ enum class GateResult {
 // login/setup pages can render.
 GateResult gate(httpd_req_t* req, const std::string& path);
 
-// Valid session cookie? For API endpoints (the page gate only covers .html loads).
+// Check session, then extend its idle timeout. For API endpoints.
 bool sessionValid(httpd_req_t* req);
 
 // Verify a CSRF token against the session binding + CSRF cookie. For state-changing calls.

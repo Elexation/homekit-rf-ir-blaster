@@ -11,12 +11,13 @@ namespace runtime {
 class LoginThrottle {
 public:
 	static constexpr uint8_t  kMaxFailures       = 5;
+	static constexpr uint8_t  kMaxSharedFailures = 50;  // proxy address: many users behind it
 	static constexpr uint32_t kLockoutMs         = 15u * 60u * 1000u;  // 15 minutes
 	static constexpr uint8_t  kMaxTrackedClients = 16;
 
 	bool     isLocked(uint32_t clientKey, uint32_t now) const;
 	uint32_t timeRemainingMs(uint32_t clientKey, uint32_t now) const;
-	void     recordFailure(uint32_t clientKey, uint32_t now);
+	void     recordFailure(uint32_t clientKey, uint32_t now, uint8_t maxFailures = kMaxFailures);
 	void     recordSuccess(uint32_t clientKey, uint32_t now);
 
 private:
