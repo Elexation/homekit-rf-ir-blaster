@@ -1,6 +1,7 @@
 #include "learn.h"
 
 #include <Arduino.h>
+#include <esp_timer.h>
 
 #include "ir.h"
 #include "radios.h"
@@ -11,11 +12,14 @@ learn::LearnMachine g_learn;
 bool                g_active = false;  // a learn session is armed (IR + RF)
 uint16_t            g_pulseBuf[config::MAX_PULSES];
 
+// 64-bit, unlike millis(), so a deadline never wraps.
+uint64_t nowMs() { return static_cast<uint64_t>(esp_timer_get_time() / 1000); }
+
 }  // namespace
 
 // One learn arms every band (IR + RF 315/433); each radio is deaf to the others, so one captures.
 void startLearn() {
-	g_learn.begin(millis());
+	g_learn.begin(nowMs());
 	startIRRx();
 	startRFRx(315);
 	startRFRx(433);
@@ -33,7 +37,7 @@ void cancelLearn() {
 void pollLearn() {
 	if (!g_active)
 		return;
-	uint64_t now     = millis();
+	uint64_t now     = nowMs();
 	size_t   len     = 0;
 	uint16_t carrier = 0;
 	while (pollIRBurst(g_pulseBuf, config::MAX_PULSES, &len, &carrier)) {

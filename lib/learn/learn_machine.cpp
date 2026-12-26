@@ -88,22 +88,21 @@ void LearnMachine::feedBurst(Source src, const uint16_t* pulses, size_t len,
 	const uint16_t* fp = pulses;
 	size_t          fl = len;
 	std::vector<uint16_t> declipped;
+	uint16_t gap = 0, frames = 0;
 	if (src != Source::Ir) {
 		declipped.resize(len);
-		uint16_t gap = 0, frames = 0;
 		size_t dl = declipBurst(pulses, len, declipped.data(), declipped.size(), &gap, &frames);
 		if (dl > 0) {
 			fp = declipped.data();
 			fl = dl;
-			if (gap > 0)
-				t.resetGapUs = std::max(t.resetGapUs, gap);  // keep the longest gap across presses
-			if (frames > 1 && frames > t.frameCount)
-				t.frameCount = frames;
 		}
 	}
 
+	// One frame filling the whole buffer was cut off.
+	const bool cutOff = src != Source::Ir && fl >= kMaxBurstPulses;
+
 	int cl = -1;
-	if (wellFormed(src, fp, fl, carrierHz)) {
+	if (!cutOff && wellFormed(src, fp, fl, carrierHz)) {
 		for (size_t i = 0; i < t.clusters.size(); ++i) {
 			if (burstsMatch(t.clusters[i].repr.data(), t.clusters[i].repr.size(), fp, fl)) {
 				cl = static_cast<int>(i);
@@ -153,6 +152,9 @@ void LearnMachine::feedBurst(Source src, const uint16_t* pulses, size_t len,
 					c.sum[i] += fp[i];
 				c.carrierSum += carrierHz;
 			}
+			c.resetGapUs = std::max(c.resetGapUs, gap);  // keep the longest gap across presses
+			if (frames > 1)
+				c.frameCount = std::max(c.frameCount, frames);
 			if (c.lastGroup != t.curGroup) {
 				c.lastGroup = t.curGroup;
 				++c.groupCount;
@@ -242,7 +244,7 @@ void LearnMachine::capture(Source src, const Cluster& c) {
 	for (size_t i = 0; i < len; ++i)
 		frame[i] = static_cast<uint16_t>((c.sum[i] + c.count / 2) / c.count);
 
-	uint16_t resetGap = tracks_[static_cast<size_t>(src)].resetGapUs;
+	uint16_t resetGap = c.resetGapUs;
 	if (src != Source::Ir) {
 		// Store one frame + its reset gap; frameRepeat replays it at transmit. Gap:
 		// the de-clip's in-burst value, else the measured inter-capture gap, else default.
@@ -253,7 +255,7 @@ void LearnMachine::capture(Source src, const Cluster& c) {
 		gap = std::min<uint32_t>(std::max<uint32_t>(gap, kMinTrailGapUs), 65535);
 		code.pulses = std::move(frame);                    // ends on a mark (odd)
 		code.pulses.push_back(static_cast<uint16_t>(gap));  // + gap -> even
-		uint16_t count = tracks_[static_cast<size_t>(src)].frameCount;
+		uint16_t count = c.frameCount;
 		if (count < 1)
 			count = static_cast<uint16_t>(kStoredFrameCount);  // single-frame capture fallback
 		code.frameRepeat = static_cast<uint8_t>(std::min<uint16_t>(count, config::MAX_FRAME_REPEAT));

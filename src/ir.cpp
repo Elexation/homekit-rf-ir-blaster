@@ -19,7 +19,6 @@ constexpr size_t   kMemBlocks    = 48;        // non-DMA: multiple of 48 on the 
 constexpr uint16_t kDefaultCarrierHz = 38000;
 constexpr uint16_t kCarrierMinHz = 20000;
 constexpr uint16_t kCarrierMaxHz = 60000;
-constexpr size_t   kMaxSymbols   = config::MAX_PULSES / 2;
 
 constexpr size_t   kRxMemBlocks  = 48;
 constexpr uint32_t kRxGlitchNs   = 2000;        // source-clocked filter, max 255 ticks
@@ -28,7 +27,7 @@ constexpr uint32_t kRxIdleNs     = 12000000;    // 12 ms
 constexpr size_t   kRxBufSymbols = 4096;
 constexpr uint32_t kEnvGapUs     = 150;         // idle-high >= this is an envelope space
 
-rmt_symbol_word_t    s_symbols[kMaxSymbols];  // TX scratch (channel built on demand)
+rmt_symbol_word_t    s_symbols[kMaxTxSymbols];  // TX scratch (channel built on demand)
 
 rmt_channel_handle_t s_rx           = nullptr;
 bool                 s_rxEnabled    = false;
@@ -75,9 +74,11 @@ void initIR() {
 	err = rmt_rx_register_event_callbacks(s_rx, &cbs, nullptr);
 	if (err != ESP_OK) {
 		Serial.printf("[ir] rmt_rx_register_event_callbacks failed: %s\n", esp_err_to_name(err));
+		rmt_del_channel(s_rx);
+		s_rx = nullptr;
 		return;
 	}
-	Serial.println("[ir] RMT RX ready on GP2");
+	Serial.printf("[ir] RMT RX ready on GPIO%d\n", static_cast<int>(kIrRxPin));
 }
 
 bool sendIR(const IRCode& code) {
@@ -132,15 +133,16 @@ bool sendIR(const IRCode& code) {
 		return false;
 	}
 
-	size_t symbols = packPulsesToSymbols(code.pulses, code.length, s_symbols, kMaxSymbols);
+	size_t symbols = packPulsesToSymbols(code.pulses, code.length, s_symbols, kMaxTxSymbols);
 	bool sent = false;
 	if (symbols > 0) {
 		rmt_transmit_config_t tc = {};
 		tc.loop_count = 0;
 		tc.flags.eot_level = 0;  // idle low after the frame -> LED off
 		if (rmt_transmit(tx, enc, s_symbols, symbols * sizeof(rmt_symbol_word_t), &tc) == ESP_OK) {
-			rmt_tx_wait_all_done(tx, 1000);
-			sent = true;
+			sent = rmt_tx_wait_all_done(tx, txWaitMs(code.pulses, code.length)) == ESP_OK;
+			if (!sent)
+				Serial.println("[ir] sendIR: code too long, cut off");
 		}
 	}
 
@@ -187,6 +189,7 @@ bool pollIRBurst(uint16_t* out, size_t cap, size_t* outLen, uint16_t* outCarrier
 	uint32_t markAccum    = 0;
 	bool     inMark       = false;
 	bool     lastWasSpace = false;
+	bool     overflow     = n >= kRxBufSymbols;
 	uint64_t activeHalves = 0;  // one carrier-active (low) half per cycle
 	uint64_t totalMarkUs  = 0;
 
@@ -194,6 +197,8 @@ bool pollIRBurst(uint16_t* out, size_t cap, size_t* outLen, uint16_t* outCarrier
 		if (outN < cap) {
 			out[outN++] = us > 65535 ? 65535 : static_cast<uint16_t>(us);
 			lastWasSpace = space;
+		} else {
+			overflow = true;
 		}
 	};
 
@@ -223,7 +228,9 @@ bool pollIRBurst(uint16_t* out, size_t cap, size_t* outLen, uint16_t* outCarrier
 	}
 	if (inMark)
 		push(markAccum, false);
-	if (lastWasSpace && outN > 0)
+	if (overflow)
+		out[0] = 0;  // zero pulse: learn rejects the cut-off code
+	else if (lastWasSpace && outN > 0)
 		--outN;  // drop the inter-frame gap so the burst ends on a mark
 
 	s_frameReady = false;

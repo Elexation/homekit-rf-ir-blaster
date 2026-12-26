@@ -4,6 +4,23 @@
 #include <cstdint>
 #include <driver/rmt_types.h>
 
+#include "config_model.h"
+
+// Longest one send may block the loop task.
+constexpr uint32_t kMaxTxWaitMs = 3000;
+
+// Symbols for a full burst: each pulse splits into 3 halves at most.
+constexpr size_t kMaxTxSymbols = config::MAX_PULSES * 3 / 2;
+
+// Time to wait for a burst to finish, with 100 ms spare.
+inline uint32_t txWaitMs(const uint16_t* pulses, size_t length) {
+	uint32_t us = 0;
+	for (size_t i = 0; i < length; ++i)
+		us += pulses[i];
+	const uint32_t ms = us / 1000 + 100;
+	return ms < kMaxTxWaitMs ? ms : kMaxTxWaitMs;
+}
+
 // Pack mark/space us pairs into RMT symbols (mark = level 1, space = level 0), splitting any
 // duration past the 15-bit field (32767). Carrier applied separately; returns the symbol count.
 inline size_t packPulsesToSymbols(const uint16_t* pulses, size_t length,

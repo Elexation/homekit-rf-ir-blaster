@@ -54,6 +54,8 @@ private:
 		uint8_t  gapCount   = 0;
 		uint8_t  count      = 0;
 		uint8_t  groupCount = 0;  // distinct presses this payload appeared in
+		uint16_t resetGapUs = 0;  // inter-frame gap from de-clip; 0 = single-frame bursts
+		uint16_t frameCount = 0;  // repeated frames per press, from de-clip
 	};
 	struct Group {
 		int8_t firstCluster = -1;  // cluster of the press's first well-formed burst
@@ -66,8 +68,6 @@ private:
 		uint16_t curGroup    = 0;
 		int      lastCluster = -1;
 		bool     sawBurst    = false;
-		uint16_t resetGapUs  = 0;  // inter-frame gap from de-clip; 0 = single-frame bursts
-		uint16_t frameCount  = 0;  // repeated frames per press, from de-clip
 	};
 
 	static constexpr uint8_t kMaxClusterMembers = 250;

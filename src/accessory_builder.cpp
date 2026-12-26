@@ -18,6 +18,8 @@ static config::Config g_config;
 static std::map<uint16_t, Characteristic::ConfiguredName*> g_names;
 
 static const config::CommandSlot* resolveSlot(uint16_t aid, const char* name) {
+	if (!*name)
+		return nullptr;
 	for (const auto& dev : g_config.devices) {
 		if (dev.id != aid)
 			continue;
@@ -57,7 +59,8 @@ static bool fireCode(const config::StoredCode* sc) {
 }
 
 // A command's remaining timed sends, scheduled off the loop task. Codes re-resolve
-// live at each fire (no dangling pointer). One sequence per accessory; a re-press is ignored.
+// live at each fire (no dangling pointer). One sequence per accessory; a re-press of the
+// same command is ignored, a different command replaces it.
 struct PendingSeq {
 	uint16_t    aid;
 	std::string name;
@@ -67,21 +70,24 @@ struct PendingSeq {
 };
 static std::vector<PendingSeq> g_pending;
 
-static bool aidBusy(uint16_t aid) {
-	for (const auto& p : g_pending)
-		if (p.aid == aid)
-			return true;
-	return false;
+static bool isLearned(uint16_t aid, const char* name) {
+	const config::CommandSlot* slot = resolveSlot(aid, name);
+	return slot && slot->code.isLearned();
 }
 
-// Fire the first send now, schedule the rest. False only if nothing is learned (reverts
-// the HomeKit tile); a press on a busy accessory is accepted but dropped.
+// Fire first send now, schedule the rest. False if unlearned, refused or failed.
 static bool transmit(uint16_t aid, const char* name) {
 	const config::CommandSlot* slot = resolveSlot(aid, name);
 	if (!slot || !slot->code.isLearned())
 		return false;
-	if (aidBusy(aid))
-		return true;
+	for (size_t i = 0; i < g_pending.size(); ++i) {
+		if (g_pending[i].aid != aid)
+			continue;
+		if (g_pending[i].name == name)
+			return g_pending[i].name != "toggle";  // still sending; opposite toggle must wait
+		g_pending.erase(g_pending.begin() + i);
+		break;
+	}
 	if (!fireCode(&slot->code))
 		return false;  // refused (learn active) or send failed: revert the tile, schedule no repeats
 
@@ -114,8 +120,19 @@ static bool hasCommandPrefix(uint16_t aid, const char* prefix) {
 }
 
 // Discrete on/off, falling back to a learned toggle; false if neither is learned.
-static bool firePower(uint16_t aid, bool want) {
-	return transmit(aid, want ? "on" : "off") || transmit(aid, "toggle");
+static bool firePower(uint16_t aid, bool was, bool want) {
+	const char* cmd = want ? "on" : "off";
+	if (isLearned(aid, cmd))
+		return transmit(aid, cmd);
+	if (!isLearned(aid, "toggle"))
+		return false;
+	// Already in that state? A toggle would flip it.
+	return was == want || transmit(aid, "toggle");
+}
+
+// Skip writes to other characteristics, such as a rename.
+static bool updatePower(uint16_t aid, SpanCharacteristic& power) {
+	return !power.updated() || firePower(aid, power.getVal<bool>(), power.getNewVal<bool>());
 }
 
 static const char* keyCommand(int remoteKey) {
@@ -137,7 +154,7 @@ struct BlasterSwitch : Service::Switch {
 	Characteristic::On power{false};
 	Characteristic::ConfiguredName cn;
 	BlasterSwitch(uint16_t aid, const char* name) : aid(aid), cn(name) {}
-	boolean update() override { return firePower(aid, power.getNewVal<bool>()); }
+	boolean update() override { return updatePower(aid, power); }
 };
 
 struct BlasterOutlet : Service::Outlet {
@@ -146,7 +163,7 @@ struct BlasterOutlet : Service::Outlet {
 	Characteristic::OutletInUse inUse{true};
 	Characteristic::ConfiguredName cn;
 	BlasterOutlet(uint16_t aid, const char* name) : aid(aid), cn(name) {}
-	boolean update() override { return firePower(aid, power.getNewVal<bool>()); }
+	boolean update() override { return updatePower(aid, power); }
 };
 
 struct BlasterLightBulb : Service::LightBulb {
@@ -154,7 +171,7 @@ struct BlasterLightBulb : Service::LightBulb {
 	Characteristic::On power{false};
 	Characteristic::ConfiguredName cn;
 	BlasterLightBulb(uint16_t aid, const char* name) : aid(aid), cn(name) {}
-	boolean update() override { return firePower(aid, power.getNewVal<bool>()); }
+	boolean update() override { return updatePower(aid, power); }
 };
 
 struct BlasterFan : Service::Fan {
@@ -162,7 +179,7 @@ struct BlasterFan : Service::Fan {
 	Characteristic::Active power{0};
 	Characteristic::ConfiguredName cn;
 	BlasterFan(uint16_t aid, const char* name) : aid(aid), cn(name) {}
-	boolean update() override { return firePower(aid, power.getNewVal<bool>()); }
+	boolean update() override { return updatePower(aid, power); }
 };
 
 struct BlasterWindowCovering : Service::WindowCovering {
@@ -172,6 +189,8 @@ struct BlasterWindowCovering : Service::WindowCovering {
 	Characteristic::ConfiguredName cn;
 	BlasterWindowCovering(uint16_t aid, const char* name) : aid(aid), cn(name) {}
 	boolean update() override {
+		if (!target.updated())
+			return true;
 		int t = target.getNewVal();
 		const char* cmd = t <= 5 ? "down" : (t >= 95 ? "up" : "stop");
 		if (!transmit(aid, cmd))
@@ -218,7 +237,7 @@ struct BlasterTelevision : Service::Television {
 	}
 
 	boolean update() override {
-		if (power.updated() && !firePower(aid, power.getNewVal<bool>()))
+		if (!updatePower(aid, power))
 			return false;
 		if (remote && remote->updated())
 			transmit(aid, keyCommand(remote->getNewVal()));
@@ -226,13 +245,25 @@ struct BlasterTelevision : Service::Television {
 	}
 };
 
+// HomeSpan puts names into its JSON as is, so escape them first.
+static std::string jsonEscape(const std::string& s) {
+	std::string out;
+	for (char c : s) {
+		if (c == '"' || c == '\\')
+			out.push_back('\\');
+		out.push_back(c);
+	}
+	return out;
+}
+
 static void createAccessory(const config::PlannedAccessory& acc) {
+	const std::string escaped = jsonEscape(acc.name);
+	const char* name = escaped.c_str();
 	new SpanAccessory(acc.aid);
 		new Service::AccessoryInformation();
 			new Characteristic::Identify();
-			new Characteristic::Name(acc.name.c_str());
+			new Characteristic::Name(name);
 
-	const char* name = acc.name.c_str();
 	switch (acc.type) {
 		case config::ServiceType::Switch:
 			g_names[acc.aid] = &(new BlasterSwitch(acc.aid, name))->cn; break;
@@ -284,7 +315,7 @@ void applyConfigChange(const config::Config& cfg) {
 	for (const auto& acc : diff.toUpdate) {
 		auto it = g_names.find(acc.aid);
 		if (it != g_names.end())
-			it->second->setString(acc.name.c_str());
+			it->second->setString(jsonEscape(acc.name).c_str());
 	}
 	homeSpan.updateDatabase();
 }
@@ -305,7 +336,7 @@ void pollPendingSends() {
 		if (!fired || --p.sendsLeft == 0) {  // done, or the command vanished
 			g_pending.erase(g_pending.begin() + i);
 		} else {
-			p.nextFireMs = now + p.delayMs;
+			p.nextFireMs = millis() + p.delayMs;
 			++i;
 		}
 	}

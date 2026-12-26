@@ -208,8 +208,7 @@ rmt_receive_config_t makeRfRxConfig() {
 
 // On-demand RMT TX channel on the radio's GDO0, freed after the send. OOK has no carrier.
 constexpr size_t   kRfTxMemBlocks = 48;
-constexpr size_t   kRfMaxSymbols  = config::MAX_PULSES / 2;
-rmt_symbol_word_t  s_rfTxBuf[kRfMaxSymbols];
+rmt_symbol_word_t  s_rfTxBuf[kMaxTxSymbols];
 
 void armBand(RfBand& b) {
 	if (!b.rx) {
@@ -341,7 +340,7 @@ bool transmitOOK(RfBand& b, const RFCode& code) {
 		return false;
 	}
 
-	size_t symbols = packPulsesToSymbols(code.pulses, code.length, s_rfTxBuf, kRfMaxSymbols);
+	size_t symbols = packPulsesToSymbols(code.pulses, code.length, s_rfTxBuf, kMaxTxSymbols);
 	bool sent = false;
 	if (symbols > 0) {
 		strobe(*b.spi, b.cs, kStx);  // MCSM0=0x18 auto-calibrates IDLE->TX
@@ -352,8 +351,9 @@ bool transmitOOK(RfBand& b, const RFCode& code) {
 		tc.flags.eot_level = 0;  // idle low after the frame -> PA off
 		e = rmt_transmit(tx, enc, s_rfTxBuf, symbols * sizeof(rmt_symbol_word_t), &tc);
 		if (e == ESP_OK) {
-			rmt_tx_wait_all_done(tx, 1000);
-			sent = true;
+			sent = rmt_tx_wait_all_done(tx, txWaitMs(code.pulses, code.length)) == ESP_OK;
+			if (!sent)
+				Serial.println("[rf] sendRFCode: code too long, cut off");
 		}
 	}
 

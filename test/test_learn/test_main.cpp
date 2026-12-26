@@ -210,6 +210,47 @@ static void test_rf_capture_declips_and_sets_repeat() {
 	TEST_ASSERT_EQUAL_UINT8(4, code.frameRepeat);            // measured: 4 frames in the burst
 }
 
+// Another signal's gap and frame count never reach the stored code.
+static void test_noise_gap_not_mixed_into_code() {
+	LearnMachine m;
+	m.begin(T0);
+	auto noise = burstOf({ noiseFrame(21), noiseFrame(21), noiseFrame(21), noiseFrame(21), noiseFrame(21) }, 20000);
+	uint64_t end = feedAfter(m, Source::Rf433, noise, 0, T0, 100);
+	auto press = burstOf({ rfFrame(0x5A5A5A), rfFrame(0x5A5A5A) }, 9000);
+	for (int i = 0; i < 3; ++i)
+		end = feedAfter(m, Source::Rf433, press, 0, end, 1000);
+	TEST_ASSERT_EQUAL_INT(static_cast<int>(State::Captured), static_cast<int>(m.state()));
+	StoredCode code = m.takeCode();
+	TEST_ASSERT_EQUAL_UINT16(9000, code.pulses.back());
+	TEST_ASSERT_EQUAL_UINT8(2, code.frameRepeat);
+}
+
+// A whole long frame followed by a cut-off repeat still captures.
+static void test_long_frame_with_cut_repeat_captures() {
+	LearnMachine m;
+	m.begin(T0);
+	auto f = noiseFrame(301);
+	auto part = std::vector<uint16_t>(f.begin(), f.begin() + 209);
+	auto press = burstOf({ f, part }, 9000);
+	TEST_ASSERT_EQUAL_UINT32(kMaxBurstPulses, press.size());
+	uint64_t end = T0;
+	for (int i = 0; i < 3; ++i)
+		end = feedAfter(m, Source::Rf433, press, 0, end, 1000);
+	TEST_ASSERT_EQUAL_INT(static_cast<int>(State::Captured), static_cast<int>(m.state()));
+	TEST_ASSERT_EQUAL_UINT32(302, m.takeCode().pulses.size());
+}
+
+// A single RF frame that fills the buffer was cut off, so it never matches.
+static void test_cut_off_rf_frame_rejected() {
+	LearnMachine m;
+	m.begin(T0);
+	auto f = noiseFrame(kMaxBurstPulses);
+	uint64_t end = T0;
+	for (int i = 0; i < 4; ++i)
+		end = feedAfter(m, Source::Rf433, f, 0, end, 1000);
+	TEST_ASSERT_EQUAL_INT(static_cast<int>(State::Listening), static_cast<int>(m.state()));
+}
+
 // When ambient traffic has filled every cluster slot, a real repeating remote
 // still captures: the weakest (one-off) slot is evicted to make room.
 static void test_ambient_eviction_lets_remote_capture() {
@@ -754,6 +795,9 @@ int main(int, char**) {
 	RUN_TEST(test_declip_drops_ragged_frames);
 	RUN_TEST(test_declip_gap_is_longest);
 	RUN_TEST(test_rf_capture_declips_and_sets_repeat);
+	RUN_TEST(test_noise_gap_not_mixed_into_code);
+	RUN_TEST(test_cut_off_rf_frame_rejected);
+	RUN_TEST(test_long_frame_with_cut_repeat_captures);
 	RUN_TEST(test_ambient_eviction_lets_remote_capture);
 	RUN_TEST(test_remote_survives_ambient_after_two_presses);
 	RUN_TEST(test_ir_success_single_press);
